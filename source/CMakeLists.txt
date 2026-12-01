@@ -239,6 +239,7 @@ if (BUILD_LLVM)
             llvm/EventQueue.cpp
             llvm/EventTriggerCodeGen.cpp
             llvm/FunctionResolver.cpp
+            llvm/GetBooleanLeafCodeGen.cpp
             llvm/GetEventValuesCodeGen.cpp
             llvm/GetInitialValuesCodeGen.cpp
             llvm/GetPiecewiseTriggerCodeGen.cpp
@@ -288,6 +289,7 @@ if (BUILD_LLVM)
             llvm/EventQueue.h
             llvm/EventTriggerCodeGen.h
             llvm/FunctionResolver.h
+            llvm/GetBooleanLeafCodeGen.h
             llvm/GetEventValuesCodeGen.h
             llvm/GetInitialValueCodeGenBase.h
             llvm/GetInitialValuesCodeGen.h
@@ -500,7 +502,7 @@ target_link_libraries(
         ZLIB::ZLIBSTATIC
         nleq2::nleq2-static
         nleq1::nleq1-static
-        clapack::lapack clapack::blas clapack::f2c
+        OpenBLAS::OpenBLAS f2c::f2c
 
         ${RR_KLU_LINK_LIBRARIES}
         SUNDIALS::core_static

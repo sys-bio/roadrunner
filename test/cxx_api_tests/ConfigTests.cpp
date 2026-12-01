@@ -14,10 +14,13 @@ using namespace rr;
 
 class ConfigTests : public ::testing::Test {
 public:
-    std::filesystem::path fname = std::filesystem::current_path() / "rr.config";
+    std::filesystem::path fname;
 
     ConfigTests() {
         Config::resetToDefaults();
+        const ::testing::TestInfo *info = ::testing::UnitTest::GetInstance()->current_test_info();
+        fname = std::filesystem::temp_directory_path() /
+                (std::string("rr.config.") + info->test_suite_name() + "." + info->name());
         std::ofstream of(fname);
         of << "LOADSBMLOPTIONS_OPTIMIZE_GVN: true" << std::endl;
         of << "SIMULATEOPTIONS_MINIMUM_TIMESTEP: 1e-4" << std::endl;
@@ -64,14 +67,15 @@ TEST_F(ConfigTests, getDouble) {
 TEST_F(ConfigTests, getConfigFilePathFromHOME) {
     std::filesystem::path conf = Poco::Path::home(); // get home directory. There is no standard C++ for this
     conf = conf / "roadrunner.conf";
-    // if this file already exists on disk, we don't want to overwrite it
-    if (!std::filesystem::exists(conf)) {
+    // if this file already exists on disk, we don't want to overwrite or delete it
+    const bool created = !std::filesystem::exists(conf);
+    if (created) {
         std::ofstream of(conf); // write empty file so it exists
         of.close(); // make sure file is closed
     }
     std::string fp = Config::getConfigFilePath();
     ASSERT_STREQ(fp.c_str(), conf.string().c_str());
-    if (std::filesystem::exists(conf)) {
+    if (created) {
         std::filesystem::remove(conf);
     }
 }
@@ -147,6 +151,17 @@ TEST_F(ConfigTests, SetMallocTrimAfterLoad) {
     ASSERT_TRUE(Config::getValue(Config::MALLOC_TRIM_AFTER_LOAD).getAs<bool>());
     Config::setValue(Config::MALLOC_TRIM_AFTER_LOAD, false);
     ASSERT_FALSE(Config::getValue(Config::MALLOC_TRIM_AFTER_LOAD).getAs<bool>());
+}
+
+TEST_F(ConfigTests, DefaultAlgebraicRuleMaxFormulaSizeIsOneMillion) {
+    ASSERT_EQ(1000000, Config::getValue(Config::ALGEBRAIC_RULE_MAX_FORMULA_SIZE).getAs<std::int64_t>());
+}
+
+TEST_F(ConfigTests, SetAlgebraicRuleMaxFormulaSizeByName) {
+    ASSERT_EQ(Config::ALGEBRAIC_RULE_MAX_FORMULA_SIZE, Config::stringToKey("ALGEBRAIC_RULE_MAX_FORMULA_SIZE"));
+    Config::setValue(Config::ALGEBRAIC_RULE_MAX_FORMULA_SIZE, Setting(std::int64_t(5000)));
+    ASSERT_EQ(5000, Config::getValue(Config::ALGEBRAIC_RULE_MAX_FORMULA_SIZE).getAs<std::int64_t>());
+    Config::setValue(Config::ALGEBRAIC_RULE_MAX_FORMULA_SIZE, Setting(std::int64_t(1000000)));
 }
 
 TEST_F(ConfigTests, ReadConfigFileLLVMBackendKeys) {

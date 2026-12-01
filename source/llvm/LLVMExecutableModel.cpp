@@ -183,6 +183,7 @@ LLVMExecutableModel::LLVMExecutableModel() :
     eventTriggerPtr(0),
     eventAssignPtr(0),
     getPiecewiseTriggerPtr(0),
+    getBooleanLeafPtr(0),
     evalVolatileStoichPtr(0),
     resetRateRuleStoichPtr(0),
     evalConversionFactorPtr(0),
@@ -231,6 +232,7 @@ LLVMExecutableModel::LLVMExecutableModel(
     eventTriggerPtr(modelResources->eventTriggerPtr),
     eventAssignPtr(modelResources->eventAssignPtr),
     getPiecewiseTriggerPtr(modelResources->getPiecewiseTriggerPtr),
+    getBooleanLeafPtr(modelResources->getBooleanLeafPtr),
     evalVolatileStoichPtr(modelResources->evalVolatileStoichPtr),
     resetRateRuleStoichPtr(modelResources->resetRateRuleStoichPtr),
     evalConversionFactorPtr(modelResources->evalConversionFactorPtr),
@@ -280,6 +282,7 @@ LLVMExecutableModel::LLVMExecutableModel(std::istream& in, uint modelGeneratorOp
     resources->loadState(in, modelGeneratorOpt);
     // the resources of a loaded model have the piecewise trigger count of its model data
     resources->numPiecewiseTriggers = modelData->numPiecewiseTriggers;
+    resources->numBooleanLeaves = modelData->numBooleanLeaves;
 
     symbols = resources->symbols;
     eventListeners = std::vector<EventListenerPtr>(modelData->numEvents, EventListenerPtr());
@@ -301,6 +304,7 @@ LLVMExecutableModel::LLVMExecutableModel(std::istream& in, uint modelGeneratorOp
     eventTriggerPtr = resources->eventTriggerPtr;
     eventAssignPtr = resources->eventAssignPtr;
     getPiecewiseTriggerPtr = resources->getPiecewiseTriggerPtr;
+    getBooleanLeafPtr = resources->getBooleanLeafPtr;
     evalVolatileStoichPtr = resources->evalVolatileStoichPtr;
     resetRateRuleStoichPtr = resources->resetRateRuleStoichPtr;
     evalConversionFactorPtr = resources->evalConversionFactorPtr;
@@ -2049,30 +2053,31 @@ int LLVMExecutableModel::setBoundarySpeciesAmounts(size_t len, const int* indx,
 int LLVMExecutableModel::setBoundarySpeciesAmounts(size_t len, const int* indx,
     const double* values, bool strict)
 {
-    bool result = false;
-    if (setBoundarySpeciesAmountPtr)
+    if (!setBoundarySpeciesAmountPtr)
     {
-        for (int i = 0; i < len; ++i)
+        throw_llvm_exception("Cannot set boundary species amounts: the model was loaded read-only");
+    }
+    bool result = false;
+    for (int i = 0; i < len; ++i)
+    {
+        int j = indx ? indx[i] : i;
+        result = setBoundarySpeciesAmountPtr(modelData, j, values[i]);
+        if (!result && strict)
         {
-            int j = indx ? indx[i] : i;
-            result = setBoundarySpeciesAmountPtr(modelData, j, values[i]);
-            if (!result && strict)
+            std::stringstream s;
+            std::string id = symbols->getBoundarySpeciesId(j);
+            s << "Could not set value for NON conserved moiety floating species " << id;
+
+            if (symbols->hasAssignmentRule(id))
             {
-                std::stringstream s;
-                std::string id = symbols->getBoundarySpeciesId(j);
-                s << "Could not set value for NON conserved moiety floating species " << id;
-
-                if (symbols->hasAssignmentRule(id))
-                {
-                    s << ", it is defined by an assignment rule, can not be set independently.";
-                }
-                else if (symbols->hasRateRule(id))
-                {
-                    s << ", it is defined by a rate rule and can not be set independently.";
-                }
-
-                throw_llvm_exception(s.str());
+                s << ", it is defined by an assignment rule, can not be set independently.";
             }
+            else if (symbols->hasRateRule(id))
+            {
+                s << ", it is defined by a rate rule and can not be set independently.";
+            }
+
+            throw_llvm_exception(s.str());
         }
     }
     return result;
@@ -2118,6 +2123,11 @@ void LLVMExecutableModel::getEventIds(std::list<std::string>& out)
 int LLVMExecutableModel::getNumPiecewiseTriggers()
 {
     return modelData->numPiecewiseTriggers;
+}
+
+int LLVMExecutableModel::getNumBooleanLeaves()
+{
+    return modelData->numBooleanLeaves;
 }
 
 void LLVMExecutableModel::getAssignmentRuleIds(std::list<std::string>& out)
@@ -2200,6 +2210,10 @@ int LLVMExecutableModel::setFloatingSpeciesAmounts(size_t len, int const* indx,
 int LLVMExecutableModel::setFloatingSpeciesAmounts(size_t len, int const* indx,
     const double* values, bool strict)
 {
+    if (!setFloatingSpeciesAmountPtr)
+    {
+        throw_llvm_exception("Cannot set floating species amounts: the model was loaded read-only");
+    }
     for (int i = 0; i < len; ++i)
     {
         int j = indx ? indx[i] : i;
@@ -2256,6 +2270,10 @@ int LLVMExecutableModel::setFloatingSpeciesAmounts(size_t len, int const* indx,
 int LLVMExecutableModel::setFloatingSpeciesConcentrations(size_t len,
         const int* indx, const double* values)
 {
+    if (!setFloatingSpeciesConcentrationPtr)
+    {
+        throw_llvm_exception("Cannot set floating species concentrations: the model was loaded read-only");
+    }
     for (int i = 0; i < len; ++i)
     {
         int j = indx ? indx[i] : i;
@@ -2329,12 +2347,12 @@ int LLVMExecutableModel::getBoundarySpeciesConcentrations(size_t len,
 int LLVMExecutableModel::setBoundarySpeciesConcentrations(size_t len,
         const int* indx, const double* values)
 {
-    int result = -1;
-    if (setBoundarySpeciesConcentrationPtr)
+    if (!setBoundarySpeciesConcentrationPtr)
     {
-        result = setValues(setBoundarySpeciesConcentrationPtr,
-                &LLVMExecutableModel::getBoundarySpeciesId, len, indx, values);
+        throw_llvm_exception("Cannot set boundary species concentrations: the model was loaded read-only");
     }
+    int result = setValues(setBoundarySpeciesConcentrationPtr,
+            &LLVMExecutableModel::getBoundarySpeciesId, len, indx, values);
     return result;
 }
 
@@ -2353,23 +2371,23 @@ int LLVMExecutableModel::setGlobalParameterValues(size_t len, const int* indx,
 int LLVMExecutableModel::setGlobalParameterValues(size_t len, const int* indx,
     const double* values, bool strict)
 {
-    int result = -1;
-    if (setGlobalParameterPtr)
+    if (!setGlobalParameterPtr)
     {
-        result = setValues(setGlobalParameterPtr,
-                &LLVMExecutableModel::getGlobalParameterId, len, indx, values, strict);
+        throw_llvm_exception("Cannot set global parameter values: the model was loaded read-only");
+    }
+    int result = setValues(setGlobalParameterPtr,
+            &LLVMExecutableModel::getGlobalParameterId, len, indx, values, strict);
 
-        for (int i = 0; i < len; ++i)
+    for (int i = 0; i < len; ++i)
+    {
+        int j = indx ? indx[i] : i;
+        if (symbols->isConservedMoietyParameter(j))
         {
-            int j = indx ? indx[i] : i;
-            if (symbols->isConservedMoietyParameter(j))
-            {
-                dirty |= DIRTY_CONSERVED_MOIETIES;
+            dirty |= DIRTY_CONSERVED_MOIETIES;
 
-                // clear the dirty init flag, user explicity set a cm, so they don't care
-                // about init any more.
-                dirty &= ~DIRTY_INIT_SPECIES;
-            }
+            // clear the dirty init flag, user explicity set a cm, so they don't care
+            // about init any more.
+            dirty &= ~DIRTY_INIT_SPECIES;
         }
     }
     return result;
@@ -2545,12 +2563,12 @@ int LLVMExecutableModel::setCompartmentVolumes(size_t len, const int* indx,
 int LLVMExecutableModel::setCompartmentVolumes(size_t len, const int* indx,
     const double* values, bool strict)
 {
-    int result = -1;
-    if (setCompartmentVolumePtr)
+    if (!setCompartmentVolumePtr)
     {
-        result = setValues(setCompartmentVolumePtr,
-                &LLVMExecutableModel::getCompartmentId, len, indx, values, strict);
+        throw_llvm_exception("Cannot set compartment volumes: the model was loaded read-only");
     }
+    int result = setValues(setCompartmentVolumePtr,
+            &LLVMExecutableModel::getCompartmentId, len, indx, values, strict);
     return result;
 }
 
@@ -2955,7 +2973,33 @@ void  LLVMExecutableModel::getPiecewiseTriggerRoots(double time, const double* y
 
     for (uint i = 0; i < modelData->numPiecewiseTriggers; ++i)
     {
-        unsigned char triggered = getPiecewiseTriggerPtr(modelData, i);
+        gdot[i] = getPiecewiseTriggerPtr(modelData, i);
+    }
+
+    modelData->rateRuleValuesAlias = savedRateRules;
+    modelData->floatingSpeciesAmountsAlias = savedFloatingSpeciesAmounts;
+
+    return;
+}
+
+void  LLVMExecutableModel::getBooleanLeafRoots(double time, const double* y, double* gdot)
+{
+    modelData->time = time;
+
+    double* savedRateRules = modelData->rateRuleValuesAlias;
+    double* savedFloatingSpeciesAmounts = modelData->floatingSpeciesAmountsAlias;
+
+    if (y)
+    {
+        modelData->rateRuleValuesAlias = const_cast<double*>(y);
+        modelData->floatingSpeciesAmountsAlias = const_cast<double*>(y + modelData->numRateRules);
+
+        evalVolatileStoichPtr(modelData);
+    }
+
+    for (uint i = 0; i < modelData->numBooleanLeaves; ++i)
+    {
+        unsigned char triggered = getBooleanLeafPtr(modelData, i);
 
         gdot[i] = triggered ? 1.0 : -1.0;
     }
@@ -3100,12 +3144,12 @@ bool LLVMExecutableModel::getEventTieBreak(size_t eventA, size_t eventB)
 int LLVMExecutableModel::setFloatingSpeciesInitConcentrations(size_t len,
         const int* indx, const double* values)
 {
-    int result = -1;
-    if (setFloatingSpeciesInitConcentrationsPtr)
+    if (!setFloatingSpeciesInitConcentrationsPtr)
     {
-        result = setValues(setFloatingSpeciesInitConcentrationsPtr,
-                &LLVMExecutableModel::getFloatingSpeciesId, len, indx, values);
+        throw_llvm_exception("Cannot set floating species initial concentrations: the model was loaded without mutable initial conditions or as read-only");
     }
+    int result = setValues(setFloatingSpeciesInitConcentrationsPtr,
+            &LLVMExecutableModel::getFloatingSpeciesId, len, indx, values);
 
     dirty |= DIRTY_INIT_SPECIES;
 
@@ -3119,12 +3163,12 @@ int LLVMExecutableModel::setFloatingSpeciesInitConcentrations(size_t len,
 int LLVMExecutableModel::setBoundarySpeciesInitConcentrations(size_t len,
     const int* indx, const double* values)
 {
-    int result = -1;
-    if (setBoundarySpeciesInitConcentrationsPtr)
+    if (!setBoundarySpeciesInitConcentrationsPtr)
     {
-        result = setValues(setBoundarySpeciesInitConcentrationsPtr,
-            &LLVMExecutableModel::getBoundarySpeciesId, len, indx, values);
+        throw_llvm_exception("Cannot set boundary species initial concentrations: the model was loaded without mutable initial conditions or as read-only");
     }
+    int result = setValues(setBoundarySpeciesInitConcentrationsPtr,
+        &LLVMExecutableModel::getBoundarySpeciesId, len, indx, values);
 
     dirty |= DIRTY_INIT_SPECIES;
 
@@ -3160,12 +3204,12 @@ int LLVMExecutableModel::getBoundarySpeciesInitConcentrations(size_t len,
 int LLVMExecutableModel::setFloatingSpeciesInitAmounts(size_t len, int const *indx,
             double const *values)
 {
-    int result = -1;
-    if (setFloatingSpeciesInitAmountsPtr)
+    if (!setFloatingSpeciesInitAmountsPtr)
     {
-        result = setValues(setFloatingSpeciesInitAmountsPtr,
-                &LLVMExecutableModel::getFloatingSpeciesId, len, indx, values);
+        throw_llvm_exception("Cannot set floating species initial amounts: the model was loaded without mutable initial conditions or as read-only");
     }
+    int result = setValues(setFloatingSpeciesInitAmountsPtr,
+            &LLVMExecutableModel::getFloatingSpeciesId, len, indx, values);
 
     dirty |= DIRTY_INIT_SPECIES;
 
@@ -3178,12 +3222,12 @@ int LLVMExecutableModel::setFloatingSpeciesInitAmounts(size_t len, int const *in
 int LLVMExecutableModel::setBoundarySpeciesInitAmounts(size_t len, int const* indx,
     double const* values)
 {
-    int result = -1;
-    if (setBoundarySpeciesInitAmountsPtr)
+    if (!setBoundarySpeciesInitAmountsPtr)
     {
-        result = setValues(setBoundarySpeciesInitAmountsPtr,
-            &LLVMExecutableModel::getBoundarySpeciesId, len, indx, values);
+        throw_llvm_exception("Cannot set boundary species initial amounts: the model was loaded without mutable initial conditions or as read-only");
     }
+    int result = setValues(setBoundarySpeciesInitAmountsPtr,
+        &LLVMExecutableModel::getBoundarySpeciesId, len, indx, values);
 
     dirty |= DIRTY_INIT_SPECIES;
 
@@ -3218,12 +3262,12 @@ int LLVMExecutableModel::getBoundarySpeciesInitAmounts(size_t len, int const* in
 int LLVMExecutableModel::setCompartmentInitVolumes(size_t len, const int *indx,
             double const *values)
 {
-    int result = -1;
-    if (setCompartmentInitVolumesPtr)
+    if (!setCompartmentInitVolumesPtr)
     {
-        result = setValues(setCompartmentInitVolumesPtr,
-                &LLVMExecutableModel::getCompartmentId, len, indx, values);
+        throw_llvm_exception("Cannot set compartment initial volumes: the model was loaded without mutable initial conditions or as read-only");
     }
+    int result = setValues(setCompartmentInitVolumesPtr,
+            &LLVMExecutableModel::getCompartmentId, len, indx, values);
     return result;
 }
 
@@ -3241,12 +3285,12 @@ int LLVMExecutableModel::getCompartmentInitVolumes(size_t len, const int *indx,
 int LLVMExecutableModel::setGlobalParameterInitValues(size_t len, const int* indx,
         const double* values)
 {
-    int result = -1;
-    if (setGlobalParameterInitValuePtr)
+    if (!setGlobalParameterInitValuePtr)
     {
-        result = setValues(setGlobalParameterInitValuePtr,
-                &LLVMExecutableModel::getGlobalParameterId, len, indx, values);
+        throw_llvm_exception("Cannot set global parameter initial values: the model was loaded without mutable initial conditions or as read-only");
     }
+    int result = setValues(setGlobalParameterInitValuePtr,
+            &LLVMExecutableModel::getGlobalParameterId, len, indx, values);
     return result;
 }
 
