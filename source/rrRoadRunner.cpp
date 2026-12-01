@@ -1583,6 +1583,10 @@ namespace rr {
         return getLibStruct()->getConservedSums();
     }
 
+    namespace {
+        void nameAlgebraicRules(libsbml::SBMLDocument* doc);
+    }
+
     void RoadRunner::load(const std::string &uriOrSbml, const Dictionary *dict) {
         std::string currentSBML = SBMLReader::read(uriOrSbml);
 
@@ -1626,6 +1630,7 @@ namespace rr {
 
             // Fix various problems that might occur in incomplete SBML models.  This makes it out of sync with the md5 hash, but the hash still maps to a unique document.
             fixMissingStoichAndMath(impl->document.get());
+            nameAlgebraicRules(impl->document.get());
 
             impl->model.reset(ExecutableModelFactory::createModel(impl->document.get(), md5, &impl->loadOpt));
         } catch (const rr::UninitializedValueException &e) {
@@ -7673,6 +7678,43 @@ namespace rr {
                 }
             }
             return -1;
+        }
+
+        /** Gives each algebraic rule that has no id or metaid one of the form _alg0, _alg1, ... that nothing else in the model uses. */
+        void nameAlgebraicRules(libsbml::SBMLDocument* doc) {
+            libsbml::Model* model = doc->getModel();
+            if (!model) {
+                return;
+            }
+            const bool useId = algebraicRulesHaveId(doc);
+
+            // Every id and metaid used anywhere in the document.
+            std::unordered_set<std::string> used;
+            std::unique_ptr<libsbml::List> elements(doc->getAllElements());
+            for (unsigned i = 0; i < elements->getSize(); ++i) {
+                const libsbml::SBase* element = static_cast<const libsbml::SBase*>(elements->get(i));
+                used.insert(element->getIdAttribute());
+                used.insert(element->getMetaId());
+            }
+
+            unsigned next = 0;
+            for (unsigned i = 0; i < model->getNumRules(); ++i) {
+                libsbml::Rule* rule = model->getRule(i);
+                if (!rule->isAlgebraic() || rule->isSetIdAttribute() || rule->isSetMetaId()) {
+                    continue;
+                }
+                std::string name;
+                do {
+                    name = "_alg" + std::to_string(next++);
+                } while (used.count(name) > 0);
+                used.insert(name);
+                if (useId) {
+                    rule->setIdAttribute(name);
+                }
+                else {
+                    rule->setMetaId(name);
+                }
+            }
         }
     }
 

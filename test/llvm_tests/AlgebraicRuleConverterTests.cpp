@@ -1353,3 +1353,38 @@ TEST(AlgebraicRuleConverterTests, SimultaneousRulesWithTimeCoefficientsLoadWhenS
     EXPECT_NEAR(rr.getValue("x"), 2, 1e-9);
     EXPECT_NEAR(rr.getValue("y"), 0, 1e-9);
 }
+
+TEST(AlgebraicRuleConverterTests, LoadedAlgebraicRuleWithoutIdIsNamedAndCanBeRemoved) {
+    ModelBuilder builder;
+    builder.parameter("x", 1).algebraic("x - 2");
+    RoadRunner rr(builder.sbml());
+    EXPECT_EQ(rr.getAlgebraicRuleIds(), std::vector<std::string>{ "_alg0" });
+    EXPECT_NEAR(rr.getValue("x"), 2, 1e-12);
+
+    ASSERT_NO_THROW(rr.removeAlgebraicRule("_alg0"));
+    EXPECT_TRUE(rr.getAlgebraicRuleIds().empty());
+    EXPECT_NEAR(rr.getValue("init(x)"), 1, 1e-12);
+}
+
+TEST(AlgebraicRuleConverterTests, GeneratedAlgebraicRuleNamesAvoidNamesAlreadyInTheModel) {
+    // A parameter already has the name _alg0 and a rule has _alg1.
+    ModelBuilder builder;
+    builder.parameter("_alg0", 5, true).parameter("x", 1).parameter("y", 1)
+        .algebraic("x - 2", "_alg1").algebraic("y - 3");
+    RoadRunner rr(builder.sbml());
+    EXPECT_EQ(rr.getAlgebraicRuleIds(), (std::vector<std::string>{ "_alg1", "_alg2" }));
+    EXPECT_NO_THROW(rr.removeAlgebraicRule("_alg2"));
+    EXPECT_EQ(rr.getAlgebraicRuleIds(), std::vector<std::string>{ "_alg1" });
+}
+
+TEST(AlgebraicRuleConverterTests, LoadedAlgebraicRuleWithoutMetaIdIsNamedWithMetaIdBeforeL3V2) {
+    ModelBuilder builder(3, 1);
+    builder.parameter("x", 1).algebraic("x - 2");
+    RoadRunner rr(builder.sbml());
+    EXPECT_EQ(rr.getAlgebraicRuleIds(), std::vector<std::string>{ "_alg0" });
+    const std::string sbml = rr.getCurrentSBML();
+    EXPECT_NE(sbml.find("metaid=\"_alg0\""), std::string::npos);
+    EXPECT_EQ(sbml.find(" id=\"_alg0\""), std::string::npos);
+    EXPECT_NO_THROW(rr.removeAlgebraicRule("_alg0"));
+    EXPECT_TRUE(rr.getAlgebraicRuleIds().empty());
+}

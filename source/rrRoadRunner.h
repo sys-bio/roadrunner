@@ -1369,7 +1369,9 @@ namespace rr {
 
         /**
          * The ids of the algebraic rules in the current model, using the metaid of a
-         * rule that has no id. Rules with neither are left out.
+         * rule that has no id. A rule that has neither when the model is loaded is
+         * given the id (the metaid before SBML Level 3 Version 2) _alg0, _alg1, ...,
+         * skipping any name that something else in the model already uses.
          */
         std::vector<std::string> getAlgebraicRuleIds() const;
 
