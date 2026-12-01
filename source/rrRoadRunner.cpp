@@ -599,7 +599,7 @@ namespace rr {
 
     RoadRunner::RoadRunner(unsigned int level, unsigned int version)
         : impl(new RoadRunnerImpl("", NULL))
-        , dataVersionNumber(RR_VERSION_MAJOR * 10 + RR_VERSION_MINOR)
+        , dataVersionNumber(RR_VERSION_MAJOR * 100 + RR_VERSION_MINOR)
     {
 
         initLLVM();
@@ -631,7 +631,7 @@ namespace rr {
 
     RoadRunner::RoadRunner(const std::string &uriOrSBML, const Dictionary *options)
         : impl(new RoadRunnerImpl(uriOrSBML, options))
-        , dataVersionNumber(RR_VERSION_MAJOR * 10 + RR_VERSION_MINOR)
+        , dataVersionNumber(RR_VERSION_MAJOR * 100 + RR_VERSION_MINOR)
     {
         initLLVM();
 
@@ -662,7 +662,7 @@ namespace rr {
     RoadRunner::RoadRunner(const std::string &_compiler, const std::string &_tempDir,
                            const std::string &supportCodeDir)
         : impl(new RoadRunnerImpl(_compiler, _tempDir, supportCodeDir))
-        , dataVersionNumber(RR_VERSION_MAJOR * 10 + RR_VERSION_MINOR)
+        , dataVersionNumber(RR_VERSION_MAJOR * 100 + RR_VERSION_MINOR)
     {
         initLLVM();
         // must be run to register solvers
@@ -692,7 +692,7 @@ namespace rr {
 
     RoadRunner::RoadRunner(const RoadRunner &rr)
         : impl(new RoadRunnerImpl(*rr.impl))
-        , dataVersionNumber(RR_VERSION_MAJOR * 10 + RR_VERSION_MINOR)
+        , dataVersionNumber(RR_VERSION_MAJOR * 100 + RR_VERSION_MINOR)
     {
         reset(SelectionRecord::TIME);
 
