@@ -2,6 +2,7 @@
 // Created by Ciaran on 25/10/2021.
 //
 
+#include <math.h>
 #include <stdint.h>
 #include <unordered_map>
 #include <rrRoadRunnerOptions.h>
@@ -352,6 +353,31 @@ namespace rrllvm {
             llvm::errs() << err;
         }
         return target;
+    }
+
+    std::unordered_map<std::string, void *> Jit::cLibraryFunctionAddresses() {
+        using fn_d1 = double (*)(double);
+        using fn_d2 = double (*)(double, double);
+        // the names are the ones of createCLibraryFunctions (llvm::TargetLibraryInfo)
+        return {
+                {"pow", (void *) static_cast<fn_d2>(&::pow)},
+                {"fabs", (void *) static_cast<fn_d1>(&::fabs)},
+                {"acos", (void *) static_cast<fn_d1>(&::acos)},
+                {"asin", (void *) static_cast<fn_d1>(&::asin)},
+                {"atan", (void *) static_cast<fn_d1>(&::atan)},
+                {"ceil", (void *) static_cast<fn_d1>(&::ceil)},
+                {"cos", (void *) static_cast<fn_d1>(&::cos)},
+                {"cosh", (void *) static_cast<fn_d1>(&::cosh)},
+                {"exp", (void *) static_cast<fn_d1>(&::exp)},
+                {"floor", (void *) static_cast<fn_d1>(&::floor)},
+                {"log", (void *) static_cast<fn_d1>(&::log)},
+                {"log10", (void *) static_cast<fn_d1>(&::log10)},
+                {"sin", (void *) static_cast<fn_d1>(&::sin)},
+                {"sinh", (void *) static_cast<fn_d1>(&::sinh)},
+                {"tan", (void *) static_cast<fn_d1>(&::tan)},
+                {"tanh", (void *) static_cast<fn_d1>(&::tanh)},
+                {"fmod", (void *) static_cast<fn_d2>(&::fmod)},
+        };
     }
 
     FnMap Jit::externalFunctionSignatures() const {

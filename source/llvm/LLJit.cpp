@@ -285,6 +285,18 @@ namespace rrllvm {
                                                  llvm::JITSymbolFlags::Exported | llvm::JITSymbolFlags::Callable)}
         );
 
+        // The C library functions which createCLibraryFunctions declared are bound to the
+        // ones roadrunner is linked against, so that the generator of the process (above) is
+        // never asked for them: on Windows it returns the export of the module loaded last,
+        // which depends on the load order of the process (see cLibraryFunctionAddresses).
+        for (auto [fnName, addr]: cLibraryFunctionAddresses()) {
+            map.insert({
+                               llJit->mangleAndIntern(fnName),
+                               llvm::orc::ExecutorSymbolDef(llvm::orc::ExecutorAddr::fromPtr(addr),
+                                                            llvm::JITSymbolFlags::Exported | llvm::JITSymbolFlags::Callable)
+                       });
+        }
+
         llvm::Error err = llJit->getMainJITDylib().define(llvm::orc::absoluteSymbols(map));
         if (err) {
             llvm::logAllUnhandledErrors(std::move(err), llvm::errs(), "[ error mapping functions to symbols ]");
