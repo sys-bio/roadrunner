@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <iostream>
+#include <sstream>
 #include <utility>
 #include <vector>
 
@@ -845,4 +846,119 @@ TEST_F(MCAMixedRateRuleTests, SubStoichiometryMatrixSmokeTest) {
     ASSERT_NO_THROW(ext = rr.getExtendedStoichiometryMatrix());
     ASSERT_NO_THROW(reactants = rr.getReactantsStoichiometryMatrix(true));
     ASSERT_NO_THROW(products = rr.getProductsStoichiometryMatrix(true));
+}
+
+// ============================================================================
+// Linear chain  X0 -> S1 -> S2 -> ... -> Sn -> X(n+1)  with first-order
+// kinetics v_i = k * (reactant), X0 and X(n+1) boundary species.  The full
+// Jacobian is bidiagonal: d[Si]/dt = k*S(i-1) - k*Si, so J(Si,Si) = -k,
+// J(Si,S(i-1)) = +k, and everything else is zero.
+//
+// getFullJacobian() used to cost O(n^3) model resets on a chain of this
+// shape, because every (reaction, species) elasticity saved and restored the
+// full model state one species at a time.  The chain is long enough that
+// regression is obvious as a hang, without asserting on wall-clock time.
+// ============================================================================
+
+static std::string linearChainSBML(int n, double k) {
+    std::ostringstream sbml;
+    sbml << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+         << "<sbml xmlns=\"http://www.sbml.org/sbml/level3/version1/core\" level=\"3\" version=\"1\">\n"
+         << "<model id=\"linearChain\">\n"
+         << "<listOfCompartments><compartment id=\"c\" size=\"1\" spatialDimensions=\"3\" constant=\"true\"/></listOfCompartments>\n"
+         << "<listOfSpecies>\n";
+    for (int i = 0; i <= n + 1; ++i) {
+        bool boundary = (i == 0 || i == n + 1);
+        sbml << "<species id=\"" << (boundary ? "X" : "S") << i << "\" compartment=\"c\" initialConcentration=\"1\""
+             << " hasOnlySubstanceUnits=\"false\" boundaryCondition=\"" << (boundary ? "true" : "false")
+             << "\" constant=\"false\"/>\n";
+    }
+    sbml << "</listOfSpecies>\n"
+         << "<listOfParameters><parameter id=\"k\" value=\"" << k << "\" constant=\"true\"/></listOfParameters>\n"
+         << "<listOfReactions>\n";
+    for (int i = 1; i <= n + 1; ++i) {
+        std::string reactant = (i == 1) ? "X0" : "S" + std::to_string(i - 1);
+        std::string product = (i == n + 1) ? "X" + std::to_string(n + 1) : "S" + std::to_string(i);
+        sbml << "<reaction id=\"R" << i << "\" reversible=\"false\" fast=\"false\">\n"
+             << "<listOfReactants><speciesReference species=\"" << reactant << "\" stoichiometry=\"1\" constant=\"true\"/></listOfReactants>\n"
+             << "<listOfProducts><speciesReference species=\"" << product << "\" stoichiometry=\"1\" constant=\"true\"/></listOfProducts>\n"
+             << "<kineticLaw><math xmlns=\"http://www.w3.org/1998/Math/MathML\"><apply><times/><ci>k</ci><ci>"
+             << reactant << "</ci></apply></math></kineticLaw>\n"
+             << "</reaction>\n";
+    }
+    sbml << "</listOfReactions>\n</model>\n</sbml>\n";
+    return sbml.str();
+}
+
+TEST_F(MCATests, LinearChainFullJacobian) {
+    const int n = 30;
+    const double k = 0.5;
+    RoadRunner rr(linearChainSBML(n, k));
+
+    std::vector<double> before;
+    for (int i = 1; i <= n; ++i) {
+        before.push_back(rr.getValue("S" + std::to_string(i)));
+    }
+
+    ls::DoubleMatrix jac;
+    ASSERT_NO_THROW(jac = rr.getFullJacobian());
+
+    const std::vector<std::string> &rows = jac.getRowNames();
+    const std::vector<std::string> &cols = jac.getColNames();
+    ASSERT_EQ((int) rows.size(), n);
+    ASSERT_EQ((int) cols.size(), n);
+
+    auto indexOf = [](const std::vector<std::string> &ids, const std::string &id) {
+        return (int) std::distance(ids.begin(), std::find(ids.begin(), ids.end(), id));
+    };
+
+    for (int i = 1; i <= n; ++i) {
+        int row = indexOf(rows, "S" + std::to_string(i));
+        for (int j = 1; j <= n; ++j) {
+            int col = indexOf(cols, "S" + std::to_string(j));
+            double expected = 0.0;
+            if (j == i) {
+                expected = -k;
+            } else if (j == i - 1) {
+                expected = k;
+            }
+            EXPECT_NEAR(jac(row, col), expected, 1e-6) << "at [S" << i << "][S" << j << "]";
+        }
+    }
+
+    // The model state must be left exactly as it was found.
+    for (int i = 1; i <= n; ++i) {
+        EXPECT_NEAR(rr.getValue("S" + std::to_string(i)), before[i - 1], 1e-12) << "S" << i;
+    }
+}
+
+// The elasticity computation temporarily sets the initial volumes to the
+// current volumes.  A compartment whose current volume differs from its
+// initial volume must not have its initial volume (or the initial amounts
+// that depend on it) changed by getFullJacobian().
+TEST_F(MCATests, FullJacobianLeavesInitialVolumesAlone) {
+    RoadRunner rr(linearChainSBML(3, 0.5));
+
+    rr.setValue("c", 2.0);
+    ASSERT_NEAR(rr.getValue("c"), 2.0, 1e-12);
+    ASSERT_NEAR(rr.getValue("init(c)"), 1.0, 1e-12);
+
+    std::vector<std::string> species = {"S1", "S2", "S3"};
+    std::vector<double> initConc, currentConc;
+    for (const std::string &s : species) {
+        initConc.push_back(rr.getValue("init([" + s + "])"));
+        currentConc.push_back(rr.getValue("[" + s + "]"));
+    }
+
+    ASSERT_NO_THROW(rr.getFullJacobian());
+
+    EXPECT_NEAR(rr.getValue("c"), 2.0, 1e-12);
+    EXPECT_NEAR(rr.getValue("init(c)"), 1.0, 1e-12);
+    for (size_t i = 0; i < species.size(); ++i) {
+        EXPECT_NEAR(rr.getValue("init([" + species[i] + "])"), initConc[i], 1e-12) << species[i];
+        EXPECT_NEAR(rr.getValue("[" + species[i] + "]"), currentConc[i], 1e-12) << species[i];
+    }
+
+    ASSERT_NO_THROW(rr.getUnscaledElasticityMatrix());
+    EXPECT_NEAR(rr.getValue("init(c)"), 1.0, 1e-12);
 }

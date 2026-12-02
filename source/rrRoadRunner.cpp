@@ -4631,13 +4631,25 @@ namespace rr {
     }
 
 
-    double RoadRunner::getUnscaledSpeciesElasticity(int reactionId, int speciesIndex) {
-        get_self();
+    // Computes d(rate of reaction r)/d(floating species j) for every r in
+    // `reactionIndices` and every j in `speciesIndices`, via a 4th-order
+    // central finite-difference stencil.  Returns result[k][m]: the
+    // derivative of the rate of reaction reactionIndices[m] with respect to
+    // species speciesIndices[k].
+    //
+    // Every initial-value setter resets the model, so the model state is
+    // saved and restored once for the whole batch, not once per
+    // (reaction, species) pair, and each perturbed state yields the rates of
+    // every requested reaction at once.
+    static std::vector<std::vector<double>> unscaledElasticityColumns(
+            ExecutableModel *model, double diffStepSize,
+            const std::vector<int> &reactionIndices, const std::vector<int> &speciesIndices) {
+        std::vector<std::vector<double>> columns(speciesIndices.size(),
+                                                 std::vector<double>(reactionIndices.size(), 0.0));
+        if (columns.empty() || reactionIndices.empty()) {
+            return columns;
+        }
 
-        check_model();
-
-        // function pointers to the model get values and get init values based on
-        // if we are doing amounts or concentrations.
         typedef int (ExecutableModel::* GetValueFuncPtr)(size_t len, int const *indx,
                                                          double *values);
         typedef int (ExecutableModel::* SetValueFuncPtr)(size_t len, int const *indx,
@@ -4664,31 +4676,52 @@ namespace rr {
             setInitValuePtr = &ExecutableModel::setFloatingSpeciesInitConcentrations;
         }
 
-        double value;
-        double origCurrentVal = 0;
-        double result = std::numeric_limits<double>::quiet_NaN();
-        //Need to save the time, too, since calling setInitValuePtr will reset time to -inf.
-        //  We can't *not* call reset, either, as it's necessary for other things to work.
-        double origTime = self.model->getTime();
+        // Need to save the time, too, since calling setInitValuePtr will
+        // reset time to -inf.  We can't *not* call reset, either, as it's
+        // necessary for other things to work.
+        double origTime = model->getTime();
 
-        // note setting init values auotmatically sets the current values to the
-        // init values
-
-        // this causes a reset, so need to save the current amounts to set them back
-        // as init conditions.
-        std::vector<double> currentVals(self.model->getNumFloatingSpecies());
+        // Setting init values automatically sets the current values to the
+        // init values, so save the current values to set them back as init
+        // conditions.
+        std::vector<double> currentVals(model->getNumFloatingSpecies());
         if (currentVals.size()) {
-            (self.model.get()->*getValuePtr)(currentVals.size(), 0, &currentVals[0]);
+            (model->*getValuePtr)(currentVals.size(), 0, &currentVals[0]);
+        }
+
+        // If the initial volumes have changed, we have to set them, but
+        // we'll need to reset them later.
+        std::vector<double> origInitVolumes(model->getNumCompartments());
+        if (origInitVolumes.size()) {
+            (model->*getInitVolumesPtr)(origInitVolumes.size(), 0, &origInitVolumes[0]);
+        }
+
+        std::vector<double> currentVolumes(model->getNumCompartments());
+        if (currentVolumes.size()) {
+            (model->*getCurrentVolumesPtr)(currentVolumes.size(), 0, &currentVolumes[0]);
+        }
+
+        // Don't try to compute any elasticities if there a numerically suspicious values
+        for (size_t i = 0; i + 1 < currentVals.size(); i++) {
+            if (fabs(currentVals[i]) > 1E100) {
+                throw std::runtime_error(
+                        "Floating species concentations are of the order of 1E100, unable to compute elasticities");
+            }
+        }
+
+        std::vector<double> origInitVal(model->getNumFloatingSpecies());
+        if (origInitVal.size()) {
+            (model->*getInitValuePtr)(origInitVal.size(), 0, &origInitVal[0]);
         }
 
         // Sets every floating species' value from `vals`, one species at a
-        // time.  This allows us to set normal species and species with rate 
+        // time.  This allows us to set normal species and species with rate
         // rules, while skipping species with assignment rules (whose values
         // cannot be set).
         auto setAllFloatingSpeciesValues = [&](SetValueFuncPtr ptr, const std::vector<double> &vals) {
             for (int s = 0; s < (int) vals.size(); ++s) {
                 try {
-                    (self.model.get()->*ptr)(1, &s, &vals[s]);
+                    (model->*ptr)(1, &s, &vals[s]);
                 } catch (const std::exception &) {
                     // Governed by an assignment rule -- nothing to do,
                     // its value is always recomputed from other values.
@@ -4696,113 +4729,112 @@ namespace rr {
             }
         };
 
-        //If the initial volumes have changed, we have to set them, but we'll need to reset them later.
-        std::vector<double> origInitVolumes(self.model->getNumCompartments());
-        if (origInitVolumes.size()) {
-            (self.model.get()->*getInitVolumesPtr)(origInitVolumes.size(), 0, &origInitVolumes[0]);
-        }
-
-        std::vector<double> currentVolumes(self.model->getNumCompartments());
-        if (currentVolumes.size()) {
-            (self.model.get()->*getCurrentVolumesPtr)(currentVolumes.size(), 0, &currentVolumes[0]);
-        }
-
-        // Don't try to compute any elasticities if there a numerically suspicious values
-        for (int i = 0; i < currentVals.size() - 1; i++)
-            if (fabs(currentVals[i]) > 1E100) {
-                throw std::runtime_error(
-                        "Floating species concentations are of the order of 1E100, unable to compute elasticities");
+        std::vector<int> settableSpecies;
+        std::vector<double> settableVals;
+        auto restoreSettableInitValues = [&]() {
+            for (size_t m = 0; m < settableSpecies.size(); ++m) {
+                settableVals[m] = currentVals[settableSpecies[m]];
             }
+            (model->*setInitValuePtr)(settableSpecies.size(), settableSpecies.data(), settableVals.data());
+            model->setTime(origTime);
+        };
 
-        // save the original init values
-        std::vector<double> origInitVal(self.model->getNumFloatingSpecies());
-        if (origInitVal.size()) {
-            (self.model.get()->*getInitValuePtr)(origInitVal.size(), 0, &origInitVal[0]);
-        }
+        std::vector<double> rates(reactionIndices.size());
+        auto ratesWithSpeciesInitValue = [&](int j, double value) {
+            (model->*setInitValuePtr)(1, &j, &value);
+            model->setTime(origTime);
+            model->getReactionRates(reactionIndices.size(), reactionIndices.data(), rates.data());
+            return rates;
+        };
 
-        // get the original value
-        (self.model.get()->*getValuePtr)(1, &speciesIndex, &origCurrentVal);
-
-        // now we start changing things
         try {
-            //First set the initial volumes so everything else matches.
+            // First set the initial volumes so everything else matches.
             if (currentVolumes.size()) {
-                (self.model.get()->*setInitVolumesPtr)(currentVolumes.size(), 0, &currentVolumes[0]);
+                (model->*setInitVolumesPtr)(currentVolumes.size(), 0, &currentVolumes[0]);
             }
 
             // Now set init amounts to current amounts, restore them later.
-            // have to do this as this is only way to set conserved moiety values
-            setAllFloatingSpeciesValues(setInitValuePtr, currentVals);
-            self.model->setTime(origTime);
-
-            // sanity check
-            assert_similar(origCurrentVal, currentVals[speciesIndex]);
-            double tmp = 0;
-            (self.model.get()->*getInitValuePtr)(1, &speciesIndex, &tmp);
-            assert_similar(origCurrentVal, tmp);
-            (self.model.get()->*getValuePtr)(1, &speciesIndex, &tmp);
-            assert_similar(origCurrentVal, tmp);
-
-            // things check out, start fiddling...
-
-            double hstep = self.roadRunnerOptions.diffStepSize * origCurrentVal;
-            if (fabs(hstep) < 1E-12) {
-                hstep = self.roadRunnerOptions.diffStepSize;
+            // Have to do this as this is only way to set conserved moiety
+            // values.  Record which species accept a value, so the whole
+            // set can be restored with a single call (and so a single
+            // reset) after each species is perturbed.
+            for (int s = 0; s < (int) currentVals.size(); ++s) {
+                try {
+                    (model->*setInitValuePtr)(1, &s, &currentVals[s]);
+                    settableSpecies.push_back(s);
+                } catch (const std::exception &) {
+                    // Governed by an assignment rule.
+                }
             }
+            settableVals.resize(settableSpecies.size());
+            model->setTime(origTime);
 
-            value = origCurrentVal + hstep;
-            (self.model.get()->*setInitValuePtr)(1, &speciesIndex, &value);
-            self.model->setTime(origTime);
+            for (size_t k = 0; k < speciesIndices.size(); ++k) {
+                int j = speciesIndices[k];
+                double origCurrentVal = currentVals[j];
 
-            double fi = 0;
-            self.model->getReactionRates(1, &reactionId, &fi);
+                // sanity check
+                double tmp = 0;
+                (model->*getInitValuePtr)(1, &j, &tmp);
+                assert_similar(origCurrentVal, tmp);
+                (model->*getValuePtr)(1, &j, &tmp);
+                assert_similar(origCurrentVal, tmp);
 
-            value = origCurrentVal + 2 * hstep;
-            (self.model.get()->*setInitValuePtr)(1, &speciesIndex, &value);
-            self.model->setTime(origTime);
-            double fi2 = 0;
-            self.model->getReactionRates(1, &reactionId, &fi2);
+                double hstep = diffStepSize * origCurrentVal;
+                if (fabs(hstep) < 1E-12) {
+                    hstep = diffStepSize;
+                }
 
-            value = origCurrentVal - hstep;
-            (self.model.get()->*setInitValuePtr)(1, &speciesIndex, &value);
-            self.model->setTime(origTime);
-            double fd = 0;
-            self.model->getReactionRates(1, &reactionId, &fd);
+                std::vector<double> fi = ratesWithSpeciesInitValue(j, origCurrentVal + hstep);
+                std::vector<double> fi2 = ratesWithSpeciesInitValue(j, origCurrentVal + 2 * hstep);
+                std::vector<double> fd = ratesWithSpeciesInitValue(j, origCurrentVal - hstep);
+                std::vector<double> fd2 = ratesWithSpeciesInitValue(j, origCurrentVal - 2 * hstep);
 
-            value = origCurrentVal - 2 * hstep;
-            (self.model.get()->*setInitValuePtr)(1, &speciesIndex, &value);
-            self.model->setTime(origTime);
-            double fd2 = 0;
-            self.model->getReactionRates(1, &reactionId, &fd2);
+                // Use instead the 5th order approximation
+                // double unscaledElasticity = (0.5/hstep)*(fi-fd);
+                // The following separated lines avoid small amounts of roundoff error
+                for (size_t m = 0; m < reactionIndices.size(); ++m) {
+                    double f1 = fd2[m] + 8 * fi[m];
+                    double f2 = -(8 * fd[m] + fi2[m]);
+                    columns[k][m] = 1 / (12 * hstep) * (f1 + f2);
+                }
 
-            // Use instead the 5th order approximation
-            // double unscaledElasticity = (0.5/hstep)*(fi-fd);
-            // The following separated lines avoid small amounts of roundoff error
-            double f1 = fd2 + 8 * fi;
-            double f2 = -(8 * fd + fi2);
-
-            result = 1 / (12 * hstep) * (f1 + f2);
+                restoreSettableInitValues();
+            }
         }
-        catch (const std::exception &e) {
+        catch (const std::exception &) {
             // Whatever happens, make sure we restore the species and volumes levels, and time.
             if (origInitVolumes.size()) {
-                (self.model.get()->*setInitVolumesPtr)(origInitVolumes.size(), 0, &origInitVolumes[0]);
+                (model->*setInitVolumesPtr)(origInitVolumes.size(), 0, &origInitVolumes[0]);
             }
             setAllFloatingSpeciesValues(setInitValuePtr, origInitVal);
-            self.model->setTime(origTime);
+            model->setTime(origTime);
 
             setAllFloatingSpeciesValues(setValuePtr, currentVals);
-            // re-throw the exception.
-            throw e;
+            throw;
         }
 
         // Whatever happens, make sure we restore the species and volumes levels, and time.
+        // The initial volumes go first: setting initial concentrations
+        // converts them to amounts using the initial volumes.
+        if (origInitVolumes.size()) {
+            (model->*setInitVolumesPtr)(origInitVolumes.size(), 0, &origInitVolumes[0]);
+        }
         setAllFloatingSpeciesValues(setInitValuePtr, origInitVal);
 
         setAllFloatingSpeciesValues(setValuePtr, currentVals);
-        self.model->setTime(origTime);
+        model->setTime(origTime);
 
-        return result;
+        return columns;
+    }
+
+    double RoadRunner::getUnscaledSpeciesElasticity(int reactionId, int speciesIndex) {
+        get_self();
+
+        check_model();
+
+        return unscaledElasticityColumns(self.model.get(), self.roadRunnerOptions.diffStepSize,
+                                         {reactionId}, {speciesIndex})[0][0];
     }
 
 
@@ -4826,25 +4858,29 @@ namespace rr {
         std::vector<bool> isAssignmentRuleSpecies = assignmentRuleFloatingSpeciesMask(self.model.get());
         bool skipAssignmentRuleSpecies = !self.loadOpt.getConservedMoietyConversion();
 
+        // Species that originally were assignment rules should be skipped,
+        // since they can't be part of MCA in general, but if a species
+        // is a conserved moiety species, it still applies.
+        std::vector<int> allFloatingSpecies;
+        for (int c = 0; c < self.model->getNumFloatingSpecies(); ++c) {
+            if (!isAssignmentRuleSpecies[c] || !skipAssignmentRuleSpecies) {
+                allFloatingSpecies.push_back(c);
+            }
+        }
+
+        std::vector<int> reactionIndices(nReactions);
         for (int i = 0; i < nReactions; i++) {
-            for (int j = 0; j < self.model->getNumFloatingSpecies(); j++) {
-                // Species that originally were assignment rules should be skipped,
-                // since they can't be part of MCA in general, but if a species
-                // is a conserved moiety species, it still applies.
-                if (isAssignmentRuleSpecies[j] && skipAssignmentRuleSpecies) {
-                    continue;
-                }
-                uElastMatrix[i][j] = getUnscaledSpeciesElasticity(i, j);
+            reactionIndices[i] = i;
+        }
+        std::vector<std::vector<double>> reactionColumns = unscaledElasticityColumns(
+                self.model.get(), self.roadRunnerOptions.diffStepSize, reactionIndices, allFloatingSpecies);
+        for (size_t k = 0; k < allFloatingSpecies.size(); ++k) {
+            for (int i = 0; i < nReactions; i++) {
+                uElastMatrix[i][allFloatingSpecies[k]] = reactionColumns[k][i];
             }
         }
 
         if (nRateRuleRows > 0) {
-            std::vector<int> allFloatingSpecies;
-            for (int c = 0; c < self.model->getNumFloatingSpecies(); ++c) {
-                if (!isAssignmentRuleSpecies[c] || !skipAssignmentRuleSpecies) {
-                    allFloatingSpecies.push_back(c);
-                }
-            }
             for (int r = 0; r < nRateRuleRows; ++r) {
                 std::vector<double> row = differentiateRateOfChange(
                         *this, self.model.get(), rateRuleSlot[rrIndices[r]], allFloatingSpecies,
