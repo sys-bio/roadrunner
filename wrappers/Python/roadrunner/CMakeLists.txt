@@ -1,6 +1,6 @@
 # copy to /lib so we can import roadrunner in the build tree
 configure_file(__init__.py.in "${PYTHON_PACKAGE_BUILD_PREFIX}/__init__.py" COPYONLY)
-set(roadrunner_package_files named_array.py __init__.pyi roadrunner.pyi py.typed)
+set(roadrunner_package_files named_array.py __init__.pyi py.typed)
 foreach(package_file IN ITEMS ${roadrunner_package_files}
         stochastic/__init__.py stochastic/__init__.pyi stochastic/ensemble.py stochastic/ensemble.pyi)
     configure_file("${package_file}" "${PYTHON_PACKAGE_BUILD_PREFIX}/${package_file}" COPYONLY)
@@ -15,6 +15,7 @@ set_property(SOURCE roadrunner.i PROPERTY
         # Enable threading
         "-threads"
         "-doxygen" # converts doxygen to pydoc
+        "-pyi" # writes the roadrunner.pyi type stub next to roadrunner.py
         #            "-debug-symtabs"
         #            "-debug-csymbols"
         #            "-debug-lsymbols"
@@ -48,6 +49,22 @@ if (USE_TR1_CXX_NS)
     message(STATUS "Using tr1 for SWIG smart pointer namespace")
     set(CMAKE_SWIG_FLAGS "-DSWIG_SHARED_PTR_SUBNAMESPACE=tr1")
 endif ()
+
+# SWIG is re-run, and the stub rebuilt, when roadrunner.i, the interface it includes
+# for its type hints, or the core headers it wraps change.
+set(SWIG_MODULE_roadrunner_python_EXTRA_DEPS
+        "${CMAKE_CURRENT_SOURCE_DIR}/roadrunner_typing.i"
+        "${CMAKE_CURRENT_SOURCE_DIR}/roadrunner_typing_overloads.i"
+        "${RR_ROOT}/source/rrRoadRunner.h"
+        "${RR_ROOT}/source/rrRoadRunnerOptions.h"
+        "${RR_ROOT}/source/rrRoadRunnerMap.h"
+        "${RR_ROOT}/source/rrExecutableModel.h"
+        "${RR_ROOT}/source/rrSelectionRecord.h"
+        "${RR_ROOT}/source/rrConfig.h"
+        "${RR_ROOT}/source/Solver.h"
+        "${RR_ROOT}/source/Integrator.h"
+        "${RR_ROOT}/source/SteadyStateSolver.h"
+        "${RR_ROOT}/source/SensitivitySolver.h")
 
 # we make this target a module library (dll only on windows, so extension on mac and linux).
 swig_add_library(roadrunner_python
@@ -86,6 +103,15 @@ set_target_properties(roadrunner_python PROPERTIES
 add_custom_command(
         TARGET roadrunner_python POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_BINARY_DIR}/roadrunner.py" "${PYTHON_PACKAGE_BUILD_PREFIX}/roadrunner.py"
+)
+# SWIG's stub leaves out the class constants and thisown that only roadrunner.py defines. Add them,
+# then move the stub next to roadrunner.py.
+add_custom_command(
+        TARGET roadrunner_python POST_BUILD
+        COMMAND ${Python_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/complete_stub.py"
+                "${CMAKE_CURRENT_BINARY_DIR}/roadrunner.py" "${CMAKE_CURRENT_BINARY_DIR}/roadrunner.pyi"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_BINARY_DIR}/roadrunner.pyi" "${PYTHON_PACKAGE_BUILD_PREFIX}/roadrunner.pyi"
+        VERBATIM
 )
 get_filename_component(OneUp ${CMAKE_CURRENT_SOURCE_DIR} DIRECTORY)
 target_include_directories(roadrunner_python PUBLIC
@@ -154,6 +180,7 @@ install(
 install(FILES
         "${PYTHON_PACKAGE_BUILD_PREFIX}/__init__.py"
         "${CMAKE_CURRENT_BINARY_DIR}/roadrunner.py"
+        "${CMAKE_CURRENT_BINARY_DIR}/roadrunner.pyi"
         ${roadrunner_package_files}
         DESTINATION "${PYTHON_PACKAGE_INSTALL_PREFIX}")
 

@@ -1,3 +1,4 @@
+import sys
 import unittest
 import rrplugins
 
@@ -10,7 +11,7 @@ class AutoPluginTests(unittest.TestCase):
     def tearDown(self) -> None:
         pass
 
-    @unittest.skip("Doesn't work on non-Windows platforms.")
+    @unittest.skipUnless(sys.platform == "win32", "tel_auto2000 only works on Windows.")
     def test_running_auto(self):
         model = """<?xml version="1.0" encoding="UTF-8"?>
 <!-- Created by libAntimony version v3.1.0 with libSBML version 5.20.5. -->

@@ -4,6 +4,7 @@ import os
 import sys
 import unittest
 import numpy
+import pandas
 
 thisDir = os.path.dirname(os.path.realpath(__file__))
 rr_site_packages = os.path.dirname(os.path.dirname(thisDir))
@@ -45,6 +46,7 @@ except ImportError:
 #  tricks some Python unit testing frameworks (such as nose)
 #  into thinking the function TestModelFactory is a test, which will fail.
 #  So we import TestModelFactory as an alias.
+import roadrunner
 import roadrunner.tests.TestModelFactory as tmf
 
 Config.setValue(Config.LLJIT_OPTIMIZATION_LEVEL, Config.NONE)
@@ -97,10 +99,6 @@ class RoadRunnerTests(unittest.TestCase):
             list(self.rr.__dict__.keys())
         )
 
-    @unittest.skip("__eq__ may be implemented, may not. If not we should do")
-    def test___eq__(self):
-        pass
-
     def test___getitem__(self):
         self.assertEqual(self.rr.__getitem__("S1"), 10.0)
 
@@ -127,10 +125,8 @@ class RoadRunnerTests(unittest.TestCase):
         print(s)
         self.assertIn("roadrunner", s)
 
-    @unittest.skip("Method not implemented yet (but should be)")
     def test_getCompartmentIds(self):
-        """This method is missing from the rr api"""
-        pass
+        self.assertEqual(self.rr.getModel().getCompartmentIds(), ["default_compartment"])
 
     def test_addCompartment(self):
         """The rr._addCompartment() method is called by the
@@ -158,35 +154,46 @@ class RoadRunnerTests(unittest.TestCase):
         self.rr.addSpeciesAmount("NewSpecies", "default_compartment", 123.3, False, False, "", True)
         self.assertEqual(self.rr.NewSpecies, 123.3)
 
-    @unittest.skip
     def test_removeInitialAssignment(self):
-        self.assertEqual(
-            self.rr.removeInitialAssignment(),
-        )
+        self.rr.addParameter("k1", 0.5)
+        self.rr.addInitialAssignment("k1", "5/3")
+        self.assertAlmostEqual(self.rr.getValue("init(k1)"), 5 / 3)
+        self.rr.setValue("k1", 1.1)
+        self.rr.removeInitialAssignment("k1")
+        self.assertAlmostEqual(self.rr.getValue("init(k1)"), 5 / 3)
+        self.assertAlmostEqual(self.rr.getValue("k1"), 5 / 3)
 
-    @unittest.skip
     def test_removeParameter(self):
-        self.assertEqual(
-            self.rr.removeParameter(), )
+        self.rr.addParameter("kNew", 2.0)
+        self.assertIn("kNew", self.rr.getModel().getGlobalParameterIds())
+        self.rr.removeParameter("kNew")
+        self.assertNotIn("kNew", self.rr.getModel().getGlobalParameterIds())
 
-    @unittest.skip
     def test_removeReaction(self):
-        self.assertEqual(
-            self.rr.removeReaction(),
-        )
+        self.rr.removeReaction("_J1")
+        model = self.rr.getModel()
+        self.assertEqual(model.getReactionIds(), ["_J0"])
+        self.assertIn("kb", model.getGlobalParameterIds())
 
-    @unittest.skip
+    def test_removeReaction_can_delete_unused_parameters(self):
+        self.rr.removeReaction("_J1", True)
+        parameters = self.rr.getModel().getGlobalParameterIds()
+        self.assertIn("kf", parameters)
+        self.assertNotIn("kb", parameters)
+
     def test_removeRules(self):
-        self.assertEqual(
-            self.rr.removeRules(),
+        self.rr.addSpeciesConcentration("SNew", "default_compartment", 2.5, False, True, "", True)
+        self.rr.addAssignmentRule("SNew", "S1+5", True)
+        self.assertEqual(self.rr["SNew"], 15)
+        self.rr.removeRules("SNew")
+        self.rr["S1"] = 20
+        self.assertNotEqual(self.rr["SNew"], 25)
 
-        )
-
-    @unittest.skip
     def test_removeSpecies(self):
-        self.assertEqual(
-            self.rr.removeSpecies(),
-        )
+        self.rr.removeSpecies("S2")
+        model = self.rr.getModel()
+        self.assertEqual(model.getFloatingSpeciesIds(), ["S1"])
+        self.assertEqual(model.getReactionIds(), [])
 
     def test_diffstep_getter(self):
         self.assertEqual(self.rr._diffstep_getter(), 0.02)
@@ -207,51 +214,69 @@ class RoadRunnerTests(unittest.TestCase):
         self.rr.addAssignmentRule("SNew", "S1+5", True)
         self.assertEqual(self.rr.SNew, 15)
 
-    @unittest.skip("Not sure how to test this right now")
     def test_addDelay(self):
-        pass
+        self.rr.addEvent("E1", True, "S1 < 5", False)
+        self.rr.addEventAssignment("E1", "S2", "100", False)
+        self.rr.addDelay("E1", "50")
+        self.assertIn("<delay", self.rr.getCurrentSBML())
+        result = self.rr.simulate(0, 10, 101, ["time", "S2"])
+        self.assertLess(result[:, 1].max(), 50)
 
-    @unittest.skip("Not sure how to test this right now")
     def test_addEvent(self):
-        pass
+        self.rr.addEvent("E1", True, "S1 < 5", False)
+        self.rr.addEventAssignment("E1", "S2", "100", True)
+        self.assertEqual(self.rr.getModel().getEventIds(), ["E1"])
+        result = self.rr.simulate(0, 10, 101, ["time", "S2"])
+        self.assertGreater(result[:, 1].max(), 50)
 
-    @unittest.skip("Not sure how to test this right now")
     def test_addEventAssignment(self):
-        pass
+        self.rr.addEvent("E1", True, "S1 < 5", False)
+        self.rr.addEventAssignment("E1", "S1", "20", False)
+        self.rr.addEventAssignment("E1", "S2", "100", True)
+        result = self.rr.simulate(0, 10, 101, ["time", "S1", "S2"])
+        self.assertGreater(result[:, 1].max(), 15)
+        self.assertGreater(result[:, 2].max(), 50)
 
-    @unittest.skip("Not sure how to test this right now")
     def test_addInitialAssignment(self):
         self.rr.addSpeciesConcentration("NewSpec", "default_compartment", 13.3, False, True, "", False)
         self.rr.addInitialAssignment("NewSpec", "S1+S2", True)
+        self.assertAlmostEqual(self.rr.getValue("init(NewSpec)"), 11.0)
 
-    @unittest.skip("Not sure how to test this right now")
     def test_addPriority(self):
-        pass
+        self.rr.addEvent("E1", True, "S1 < 5", False)
+        self.rr.addEventAssignment("E1", "S2", "100", False)
+        self.rr.addPriority("E1", "1")
+        self.assertIn("<priority", self.rr.getCurrentSBML())
 
-    @unittest.skip("Not sure how to test this right now")
     def test_addRateRule(self):
-        pass
+        self.rr.addParameter("kRate", 1.0)
+        self.rr.addRateRule("kRate", "2")
+        result = self.rr.simulate(0, 1, 11, ["time", "kRate"])
+        self.assertAlmostEqual(result[-1, 1], 3.0, places=4)
 
-    @unittest.skip("Not sure how to test this right now")
     def test_addTrigger(self):
-        pass
+        self.rr.addEvent("E1", True, "S1 < 5", False)
+        self.rr.addEventAssignment("E1", "S2", "100", False)
+        self.rr.addTrigger("E1", "S1 < 2")
+        result = self.rr.simulate(0, 10, 101, ["time", "S2"])
+        self.assertLess(result[:, 1].max(), 50)
 
     def test_clearModel(self):
         self.assertTrue(self.rr.clearModel())
 
-    @unittest.skip("Not sure how to test this right now. Docs are not clear")
     def test_createSelection(self):
-        pass
+        amount = self.rr.createSelection("S1")
+        self.assertEqual(amount.p1, "S1")
+        self.assertEqual(amount.selectionType, roadrunner.SelectionRecord.FLOATING_AMOUNT)
+        concentration = self.rr.createSelection("[S1]")
+        self.assertEqual(concentration.p1, "S1")
+        self.assertEqual(concentration.selectionType, roadrunner.SelectionRecord.FLOATING_CONCENTRATION)
 
     def test_default_compartment(self):
         self.assertEqual(self.rr.default_compartment, 1)
 
     def test_diffstep(self):
         self.assertEqual(self.rr.diffstep, 0.02)
-
-    @unittest.skip("This API is unclear. ")
-    def test_ensureSolversRegistered(self):
-        self.rr.ensureSolversRegistered()
 
     def test_getAvailableIntegrators(self):
         self.assertEqual(self.rr.getAvailableIntegrators(), ("cvode",))
@@ -356,9 +381,63 @@ class RoadRunnerTests(unittest.TestCase):
         x = self.rr.getFloatingSpeciesInitialConcentrationIds()
         self.assertEqual(x, ("init([S1])", "init([S2])",))
 
-    @unittest.skip("figure out how to use")
+    # X0 -> S1 -> X1 with fixed X0 = 2 and k2 = 0.5, so S1 relaxes to k1 * X0 / k2 at rate k2.
+    FREQUENCY_RESPONSE_SBML = """<?xml version="1.0" encoding="UTF-8"?>
+<sbml xmlns="http://www.sbml.org/sbml/level3/version2/core" level="3" version="2">
+  <model id="linear_chain">
+    <listOfCompartments>
+      <compartment id="c" spatialDimensions="3" size="1" constant="true"/>
+    </listOfCompartments>
+    <listOfSpecies>
+      <species id="X0" compartment="c" initialConcentration="2" hasOnlySubstanceUnits="false" boundaryCondition="true" constant="true"/>
+      <species id="S1" compartment="c" initialConcentration="0" hasOnlySubstanceUnits="false" boundaryCondition="false" constant="false"/>
+      <species id="X1" compartment="c" initialConcentration="0" hasOnlySubstanceUnits="false" boundaryCondition="true" constant="true"/>
+    </listOfSpecies>
+    <listOfParameters>
+      <parameter id="k1" value="1" constant="true"/>
+      <parameter id="k2" value="0.5" constant="true"/>
+    </listOfParameters>
+    <listOfReactions>
+      <reaction id="J0" reversible="false">
+        <listOfReactants><speciesReference species="X0" stoichiometry="1" constant="true"/></listOfReactants>
+        <listOfProducts><speciesReference species="S1" stoichiometry="1" constant="true"/></listOfProducts>
+        <kineticLaw>
+          <math xmlns="http://www.w3.org/1998/Math/MathML">
+            <apply><times/><ci> k1 </ci><ci> X0 </ci></apply>
+          </math>
+        </kineticLaw>
+      </reaction>
+      <reaction id="J1" reversible="false">
+        <listOfReactants><speciesReference species="S1" stoichiometry="1" constant="true"/></listOfReactants>
+        <listOfProducts><speciesReference species="X1" stoichiometry="1" constant="true"/></listOfProducts>
+        <kineticLaw>
+          <math xmlns="http://www.w3.org/1998/Math/MathML">
+            <apply><times/><ci> k2 </ci><ci> S1 </ci></apply>
+          </math>
+        </kineticLaw>
+      </reaction>
+    </listOfReactions>
+  </model>
+</sbml>"""
+
     def test_getFrequencyResponse(self):
-        pass
+        rr = RoadRunner(self.FREQUENCY_RESPONSE_SBML)
+        result = numpy.asarray(rr.getFrequencyResponse(0.01, 3, 7, "k1", "S1", False, False))
+        # columns are frequency (rad/s), gain and phase, one row per point
+        self.assertEqual((7, 3), result.shape)
+        w = result[:, 0]
+        self.assertTrue(numpy.all(numpy.diff(w) > 0))
+        # dS1/dk1 obeys dS1/dt = X0 * dk1 - k2 * dS1, a first order low pass filter
+        numpy.testing.assert_allclose(result[:, 1], 2.0 / numpy.sqrt(w ** 2 + 0.5 ** 2), rtol=1e-4)
+
+    def test_getFrequencyResponse_in_hz_and_db(self):
+        rr = RoadRunner(self.FREQUENCY_RESPONSE_SBML)
+        rad = numpy.asarray(rr.getFrequencyResponse(0.01, 3, 7, "k1", "S1", False, False))
+        hz = numpy.asarray(rr.getFrequencyResponse(0.01, 3, 7, "k1", "S1", False, True))
+        db = numpy.asarray(rr.getFrequencyResponse(0.01, 3, 7, "k1", "S1", True, False))
+        numpy.testing.assert_allclose(hz[:, 0] * 2 * numpy.pi, rad[:, 0], rtol=1e-12)
+        numpy.testing.assert_allclose(hz[:, 1], rad[:, 1], rtol=1e-12)
+        numpy.testing.assert_allclose(db[:, 1], 20 * numpy.log10(rad[:, 1]), rtol=1e-9)
 
     def test_getFullEigenValues(self):
         print(dir(self.testModel))
@@ -417,10 +496,10 @@ class RoadRunnerTests(unittest.TestCase):
         self.assertEqual(rr.model['q'], 7)
         self.assertEqual(rr.getValue('q'), 7)
 
-    @unittest.skip("No way to use this method from Python - it "
-                   "requires an out parameter as input")
     def test_getIds(self):
-        pass
+        ids = self.rr.getIds()
+        for name in ("S1", "S2", "[S1]", "kf", "kb", "_J0"):
+            self.assertIn(name, ids)
 
     def test_getIndependentFloatingSpeciesIds(self):
         self.assertEqual(self.rr.getIndependentFloatingSpeciesIds(), ["S1"])
@@ -493,11 +572,25 @@ class RoadRunnerTests(unittest.TestCase):
             self.rr.getNrMatrix(),
         )
 
-    @unittest.skip("No idea what the argument for this method should be?")
     def test_getParamPromotedSBML(self):
-        self.assertEqual(
-            self.rr.getParamPromotedSBML(),
-        )
+        sbml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<sbml xmlns="http://www.sbml.org/sbml/level3/version1/core" level="3" version="1">'
+        '<model id="m"><listOfCompartments>'
+        '<compartment id="c" spatialDimensions="3" size="1" constant="true"/>'
+        '</listOfCompartments><listOfSpecies>'
+        '<species id="A" compartment="c" initialConcentration="1" hasOnlySubstanceUnits="false" '
+        'boundaryCondition="false" constant="false"/>'
+        '</listOfSpecies><listOfReactions>'
+        '<reaction id="R1" reversible="false" fast="false"><listOfReactants>'
+        '<speciesReference species="A" stoichiometry="1" constant="true"/></listOfReactants>'
+        '<kineticLaw><math xmlns="http://www.w3.org/1998/Math/MathML"><apply><times/><ci>k</ci><ci>A</ci></apply></math>'
+        '<listOfLocalParameters><localParameter id="k" value="0.5"/></listOfLocalParameters>'
+        '</kineticLaw></reaction></listOfReactions></model></sbml>'
+    )
+        promoted = self.rr.getParamPromotedSBML(sbml)
+        self.assertIn("<parameter", promoted)
+        self.assertNotIn("<localParameter", promoted)
 
     def test_getRatesOfChange(self):
         print(self.rr.getRatesOfChange())
@@ -648,10 +741,6 @@ class RoadRunnerTests(unittest.TestCase):
             "forward",
             self.rr.getSensitivitySolver().getName()
         )
-
-    @unittest.skip("This method should be not be visible in Python")
-    def test_getSupportedIdTypes(self):
-        """returns a bit field of the ids that this class supports."""
 
     def test_getUnscaledConcentrationControlCoefficientMatrix(self):
         expected = self.testModel.unscaledConcentrationControlCoefficientMatrix()
@@ -997,19 +1086,27 @@ class RoadRunnerTests(unittest.TestCase):
         self.rr.regenerateModel()
         self.assertTrue(self.rr.isModelLoaded())
 
-    @unittest.skip("unclear on how to use this method")
     def test_removeCompartment(self):
-        self.rr.removeCompartment("default_compartment", True)
-        with self.assertRaises(AttributeError):
-            self.rr.default_compartment
+        self.rr.addCompartment("c2", 2.0)
+        self.assertIn("c2", self.rr.getModel().getCompartmentIds())
+        self.rr.removeCompartment("c2")
+        self.assertEqual(self.rr.getModel().getCompartmentIds(), ["default_compartment"])
 
-    @unittest.skip("no events in model - add one ")
     def test_removeEvent(self):
-        pass
+        self.rr.addEvent("E1", True, "S1 < 5", False)
+        self.rr.addEventAssignment("E1", "S2", "100", True)
+        self.assertEqual(self.rr.getModel().getNumEvents(), 1)
+        self.rr.removeEvent("E1")
+        self.assertEqual(self.rr.getModel().getNumEvents(), 0)
 
-    @unittest.skip("no events in model - add one ")
     def test_removeEventAssignments(self):
-        print(self.rr.removeEventAssignments())
+        self.rr.addEvent("E1", True, "S1 < 5", False)
+        self.rr.addEventAssignment("E1", "S1", "20", False)
+        self.rr.addEventAssignment("E1", "S2", "100", True)
+        self.rr.removeEventAssignments("E1", "S2")
+        sbml = self.rr.getCurrentSBML()
+        self.assertIn('variable="S1"', sbml)
+        self.assertNotIn('variable="S2"', sbml)
 
     def test_reset(self):
         self.rr.reset()
@@ -1060,12 +1157,25 @@ class RoadRunnerTests(unittest.TestCase):
     def test_setBoundary(self):
         self.rr.setBoundary("S1", False)
         self.assertEqual(0, self.rr.getBoundarySpeciesAmountsNamedArray().size)
+        self.assertFalse(self.rr.getBoundary("S1"))
         self.rr.setBoundary("S1", True)
         self.assertEqual(1, self.rr.getBoundarySpeciesAmountsNamedArray().size)
+        self.assertTrue(self.rr.getBoundary("S1"))
+        with self.assertRaises(RuntimeError):
+            self.rr.getBoundary("missing")
+        with self.assertRaises(RuntimeError):
+            self.rr.getBoundary("kf")
 
-    @unittest.skip("We can setConstant but how to getConstant?")
     def test_setConstant(self):
-        self.rr.setConstant("S1", False)
+        self.assertTrue(self.rr.getConstant("kf"))
+        self.rr.setConstant("kf", False)
+        self.assertFalse(self.rr.getConstant("kf"))
+        self.assertTrue(self.rr.getConstant("default_compartment"))
+        self.rr.setConstant("default_compartment", False)
+        self.assertFalse(self.rr.getConstant("default_compartment"))
+        self.assertFalse(self.rr.getConstant("S1"))
+        with self.assertRaises((RuntimeError, ValueError)):
+            self.rr.getConstant("missing")
 
     def test_setDiffStepSize(self):
         self.rr.setDiffStepSize(1e-6)
@@ -1080,23 +1190,22 @@ class RoadRunnerTests(unittest.TestCase):
             self.rr.kf, 6
         )
 
-    @unittest.skip("How to getHasOnlySubstanceUnits?")
     def test_setHasOnlySubstanceUnits(self):
+        self.assertFalse(self.rr.getHasOnlySubstanceUnits("S1"))
         self.rr.setHasOnlySubstanceUnits("S1", True)
+        self.assertTrue(self.rr.getHasOnlySubstanceUnits("S1"))
+        self.rr.setHasOnlySubstanceUnits("S1", False)
+        self.assertFalse(self.rr.getHasOnlySubstanceUnits("S1"))
 
-    @unittest.skip("This function looks broken?")
     def test_setInitAmount(self):
-        self.rr.setInitAmount("S1", 45.6, True)
-        self.assertEqual(
-            self.rr.S1, 45.6
-        )
+        self.rr.setInitAmount("S1", 45.6)
+        self.assertAlmostEqual(self.rr.getValue("init(S1)"), 45.6)
+        self.assertAlmostEqual(self.rr.S1, 45.6)
 
-    @unittest.skip("This function looks broken?")
     def test_setInitConcentration(self):
-        self.rr.setInitConcentration("S1", 45.6, True)
-        self.assertEqual(
-            self.rr.S1, 45.6
-        )
+        self.rr.setInitConcentration("S1", 45.6)
+        self.assertAlmostEqual(self.rr.getValue("init(S1)"), 45.6)
+        self.assertAlmostEqual(self.rr.S1, 45.6)
 
     def test_setIntegrator(self):
         self.rr.setIntegrator("gillespie")
@@ -1117,22 +1226,33 @@ class RoadRunnerTests(unittest.TestCase):
             "1 + 2 + 3 + 4 + 5"
         )
 
-    @unittest.skip("What should go in RoadRunnerOptions?")
     def test_setOptions(self):
         opt = RoadRunnerOptions()
-        self.assertEqual(
-            self.rr.setOptions(),
-        )
+        opt.jacobianStepSize = 0.123
+        opt.steadyStateThreshold = 0.456
+        self.rr.setOptions(opt)
+        self.assertEqual(0.123, self.rr.options.jacobianStepSize)
+        self.assertEqual(0.456, self.rr.options.steadyStateThreshold)
+        # the options are copied, not shared
+        opt.jacobianStepSize = 0.789
+        self.assertEqual(0.123, self.rr.options.jacobianStepSize)
 
-    @unittest.skip("how to use?")
     def test_setPersistent(self):
-        self.assertEqual(
-            self.rr.setPersistent(),
-        )
+        self.rr.addEvent("E1", True, "S1 < 5", False)
+        self.rr.addEventAssignment("E1", "S2", "100", True)
+        self.rr.setPersistent("E1", True)
+        self.assertTrue(self.rr.getPersistent("E1"))
+        self.rr.setPersistent("E1", False)
+        self.assertFalse(self.rr.getPersistent("E1"))
 
-    @unittest.skip("How to get the reversible flag back after we've set it?")
     def test_setReversible(self):
-        pass
+        self.assertFalse(self.rr.getReversible("_J0"))
+        self.rr.setReversible("_J0", True)
+        self.assertTrue(self.rr.getReversible("_J0"))
+        self.rr.setReversible("_J0", False)
+        self.assertFalse(self.rr.getReversible("_J0"))
+        with self.assertRaises((RuntimeError, ValueError)):
+            self.rr.getReversible("missing")
 
     def test_setSteadyStateSolver(self):
         self.rr.setSteadyStateSolver("newton")
@@ -1149,17 +1269,21 @@ class RoadRunnerTests(unittest.TestCase):
             self.rr.getSteadyStateThreshold(), 6
         )
 
-    @unittest.skip("how to use?")
     def test_setTriggerInitialValue(self):
-        self.assertEqual(
-            self.rr.setTriggerInitialValue(),
-        )
+        self.rr.addEvent("E1", True, "S1 < 5", False)
+        self.rr.addEventAssignment("E1", "S2", "100", True)
+        self.rr.setTriggerInitialValue("E1", True)
+        self.assertTrue(self.rr.getTriggerInitialValue("E1"))
+        self.rr.setTriggerInitialValue("E1", False)
+        self.assertFalse(self.rr.getTriggerInitialValue("E1"))
 
-    @unittest.skip("What values are set on a RoadRunner instance?")
     def test_setValue(self):
-        self.assertEqual(
-            self.rr.setValue(),
-        )
+        self.rr.setValue("S1", 5.5)
+        self.assertEqual(5.5, self.rr.getValue("S1"))
+        self.rr.setValue("kb", 0.25)
+        self.assertEqual(0.25, self.rr.getValue("kb"))
+        self.rr.setValue("init(S2)", 3.0)
+        self.assertEqual(3.0, self.rr.getValue("init(S2)"))
 
     def test_simulate(self):
         expected = self.testModel.timeSeriesResult()
@@ -1220,9 +1344,8 @@ class RoadRunnerTests(unittest.TestCase):
             ['time', "[S1]", '[S2]']
         )
 
-    @unittest.skip("unclear how to test. Should this method be private?")
     def test_validateCurrentSBML(self):
-        self.assertTrue(self.rr.validateCurrentSBML())
+        self.assertIsNone(self.rr.validateCurrentSBML())
 
     def test_load_model_with_large_recursion_limit(self):
         """
@@ -1556,6 +1679,224 @@ class DynamicPropertyTests(unittest.TestCase):
         a2.ka = 0.9
         self.assertAlmostEqual(a2.ka, 0.9)
         self.assertAlmostEqual(a.ka, 0.1)
+
+
+class WrapperArgumentTypeTests(unittest.TestCase):
+    """Calls with arguments of the wrong type fail, and ordinary calls still work.
+
+    The type stub (roadrunner_typing.i and roadrunner_typing_overloads.i) declares these
+    argument types. If a test here changes, change the stub to match.
+    """
+
+    def setUp(self) -> None:
+        self.rr = RoadRunner(tmf.TestModelFactory("OpenLinearFlux").str())
+        self.model = self.rr.getModel()
+
+    def test_uint_parameter_is_an_integer(self):
+        # uint parameters take Python ints; a negative value does not fit.
+        with self.assertRaises(OverflowError):
+            roadrunner.ExecutableModelFactory.regenerateModel(None, None, -1)
+        with self.assertRaises(TypeError):
+            roadrunner.ExecutableModelFactory.regenerateModel(None, None, "0")
+
+    def test_create_model_from_a_stream_cannot_be_called_from_python(self):
+        # No Python object converts to std::istream&, so neither overload matches.
+        with self.assertRaises(TypeError):
+            roadrunner.ExecutableModelFactory.createModel(None, 0)
+
+    def test_fix_missing_stoich_takes_a_document_not_a_string(self):
+        with self.assertRaises(TypeError):
+            roadrunner.fixMissingStoichAndMath("<sbml/>")
+
+    def test_wrong_argument_types_raise_type_error(self):
+        calls = {
+            "index given as a string": lambda: self.model.getFloatingSpeciesId("S1"),
+            "thread count given as a string": lambda: roadrunner.RoadRunnerMap().setNumThreads("two"),
+            "setting name given as an int": lambda: self.rr.getIntegrator().hasValue(7),
+            "misspelled keyword": lambda: self.rr.simulate(pionts=10),
+        }
+        for name, call in calls.items():
+            with self.subTest(name):
+                with self.assertRaises(TypeError):
+                    call()
+
+    def test_abstract_classes_cannot_be_constructed(self):
+        for cls in (
+            roadrunner.Solver,
+            roadrunner.Integrator,
+            roadrunner.SteadyStateSolver,
+            roadrunner.ExecutableModel,
+        ):
+            with self.subTest(cls.__name__):
+                with self.assertRaises(AttributeError):
+                    cls()
+
+    def test_dictionary_vector_elements_are_pointers(self):
+        vec = roadrunner.DictionaryVector()
+        vec.push_back(None)
+        self.assertEqual(len(vec), 1)
+        self.assertIsNone(vec.front())
+        self.assertIsNone(vec.back())
+        # A dict is not converted to a Dictionary here, unlike in the other APIs.
+        with self.assertRaises(TypeError):
+            vec.push_back({"a": 1})
+
+    def test_forward_sensitivity_solver_members(self):
+        solver = roadrunner.ForwardSensitivitySolver(self.model)
+        self.assertIsInstance(solver.whichParameters, tuple)
+        # p, pbar and globalParameterMap read as opaque native pointers but are set
+        # from Python sequences and dicts.
+        for name in ("p", "pbar", "globalParameterMap"):
+            with self.subTest(name):
+                self.assertNotIsInstance(getattr(solver, name), (list, numpy.ndarray, dict))
+        solver.p = [1.0] * 4
+        solver.pbar = [1.0] * 4
+        solver.globalParameterMap = {"kin": 1.0}
+        solver.whichParameters = ["kin"]
+
+    def test_state_is_saved_as_bytes(self):
+        self.assertIsInstance(self.rr.saveStateS(), bytes)
+
+    def test_default_arguments_still_work(self):
+        roadrunner.Logger.setLevel()
+        self.assertIsInstance(self.rr.getSeed(), int)
+        self.assertIsInstance(roadrunner.getVersionStr(), str)
+
+    def test_overloaded_constructors_still_work(self):
+        self.assertIsNotNone(RoadRunner())
+        self.assertIsNotNone(RoadRunner(3, 2))
+        self.assertIsNotNone(RoadRunner(tmf.TestModelFactory("SimpleFlux").str()))
+        self.assertEqual(list(roadrunner.IntVector([1, 2, 3])), [1, 2, 3])
+        self.assertEqual(len(roadrunner.IntVector(4)), 4)
+
+
+class NumpyArgumentTests(unittest.TestCase):
+    """numpy scalars and arrays are accepted wherever the equivalent Python value is."""
+
+    def setUp(self):
+        self.rr = RoadRunner(tmf.TestModelFactory("OpenLinearFlux").str())
+        self.model = self.rr.getModel()
+        self.integrator = self.rr.getIntegrator()
+
+    def test_numpy_integers_are_accepted_as_ints(self):
+        expected = self.model.getFloatingSpeciesId(0)
+        self.assertEqual(self.model.getFloatingSpeciesId(numpy.int64(0)), expected)
+        self.assertEqual(self.model.getFloatingSpeciesId(numpy.int32(0)), expected)
+
+    def test_numpy_floats_are_accepted_as_doubles(self):
+        self.integrator.setValue("relative_tolerance", numpy.float32(0.5))
+        self.assertEqual(self.integrator.getValue("relative_tolerance"), 0.5)
+        self.integrator.setValue("relative_tolerance", numpy.float64(0.25))
+        self.assertEqual(self.integrator.getValue("relative_tolerance"), 0.25)
+
+    def test_numpy_scalars_are_accepted_as_settings(self):
+        self.integrator.setValue("maximum_num_steps", numpy.int64(1000))
+        self.assertEqual(self.integrator.getValue("maximum_num_steps"), 1000)
+        self.integrator.setValue("stiff", numpy.bool_(False))
+        self.assertFalse(self.integrator.getValue("stiff"))
+        self.integrator.setValue("stiff", numpy.bool_(True))
+        self.assertTrue(self.integrator.getValue("stiff"))
+
+    def test_sequences_are_accepted_as_vector_settings(self):
+        count = len(self.integrator.getAbsoluteToleranceVector())
+        values = [1e-10 * (i + 1) for i in range(count)]
+        for sequence in (
+            values,
+            tuple(values),
+            numpy.array(values),
+            numpy.array(values, dtype=numpy.float32),
+        ):
+            self.integrator.setValue("absolute_tolerance", sequence)
+            # a float32 array holds the float32 rounding of the values
+            expected = numpy.asarray(sequence, dtype=float).tolist()
+            self.assertEqual(list(self.integrator.getValue("absolute_tolerance")), expected)
+
+    def test_boolean_lists_are_accepted_as_vector_settings(self):
+        count = len(self.integrator.getAbsoluteToleranceVector())
+        self.integrator.setValue("absolute_tolerance", [True] + [False] * (count - 1))
+        self.assertEqual(list(self.integrator.getValue("absolute_tolerance")), [1.0] + [0.0] * (count - 1))
+
+    def test_float32_nan_and_inf_elements_are_kept(self):
+        count = len(self.integrator.getAbsoluteToleranceVector())
+        values = numpy.array([numpy.nan, numpy.inf] + [1.0] * (count - 2), dtype=numpy.float32)
+        self.integrator.setValue("absolute_tolerance", values)
+        result = list(self.integrator.getValue("absolute_tolerance"))
+        self.assertTrue(numpy.isnan(result[0]))
+        self.assertEqual(result[1:], values[1:].astype(float).tolist())
+
+    def test_int64_array_elements_beyond_32_bits_are_kept(self):
+        count = len(self.integrator.getAbsoluteToleranceVector())
+        values = numpy.arange(count, dtype=numpy.int64) + 2**40
+        self.integrator.setValue("absolute_tolerance", values)
+        self.assertEqual(list(self.integrator.getValue("absolute_tolerance")), [float(v) for v in values])
+
+    def test_pandas_series_are_accepted_as_vector_settings(self):
+        count = len(self.integrator.getAbsoluteToleranceVector())
+        values = [1e-10 * (i + 1) for i in range(count)]
+        # a Series indexes by label, so the labels must not be used as positions
+        for index in (range(5, 5 + count), [f"s{i}" for i in range(count)], range(count - 1, -1, -1)):
+            self.integrator.setValue("absolute_tolerance", pandas.Series(values, index=index))
+            self.assertEqual(list(self.integrator.getValue("absolute_tolerance")), values)
+
+    def test_integer_arrays_are_accepted_as_vector_settings(self):
+        count = len(self.integrator.getAbsoluteToleranceVector())
+        self.integrator.setValue("absolute_tolerance", numpy.arange(1, count + 1, dtype=numpy.int32))
+        self.assertEqual(list(self.integrator.getValue("absolute_tolerance")), [float(i) for i in range(1, count + 1)])
+
+    def test_zero_dimensional_arrays_are_accepted_as_scalars(self):
+        self.integrator.setValue("relative_tolerance", numpy.array(0.125))
+        self.assertEqual(self.integrator.getValue("relative_tolerance"), 0.125)
+        self.integrator.setValue("maximum_num_steps", numpy.array(1234))
+        self.assertEqual(self.integrator.getValue("maximum_num_steps"), 1234)
+
+    def test_vector_settings_of_the_wrong_length_are_rejected(self):
+        count = len(self.integrator.getAbsoluteToleranceVector())
+        for length in (count + 1, 0):
+            with self.assertRaises(RuntimeError):
+                self.integrator.setValue("absolute_tolerance", numpy.ones(length))
+
+    def test_non_numeric_sequence_elements_are_rejected(self):
+        count = len(self.integrator.getAbsoluteToleranceVector())
+        for sequence in (["a"] * count, [None] * count, numpy.array(["a"] * count)):
+            with self.assertRaises(RuntimeError):
+                self.integrator.setValue("absolute_tolerance", sequence)
+
+    def test_arrays_with_more_than_one_dimension_are_rejected(self):
+        count = len(self.integrator.getAbsoluteToleranceVector())
+        for shape in ((count, 1), (1, count), (count, count)):
+            with self.assertRaises(RuntimeError):
+                self.integrator.setValue("absolute_tolerance", numpy.ones(shape))
+
+    def test_bytes_are_not_vector_settings(self):
+        with self.assertRaises(RuntimeError):
+            self.integrator.setValue("absolute_tolerance", b"ab")
+
+    def test_integral_floats_are_accepted_as_ints(self):
+        expected = self.model.getFloatingSpeciesId(0)
+        self.assertEqual(self.model.getFloatingSpeciesId(0.0), expected)
+        self.assertEqual(self.model.getFloatingSpeciesId(numpy.float64(0.0)), expected)
+
+    def test_simulate_accepts_numpy_arguments(self):
+        selections = self.rr.timeCourseSelections[:2]
+        result = self.rr.simulate(0, 10, numpy.int64(11), numpy.array(selections))
+        self.assertEqual(result.shape, (11, 2))
+        result = self.rr.simulate(selections=numpy.array(selections), start=numpy.float32(0), end=numpy.int64(5))
+        self.assertEqual(result.shape[1], 2)
+        result = self.rr.simulate(times=numpy.array([0, 1, 2], dtype=numpy.float32))
+        self.assertEqual(result.shape[0], 3)
+
+    def test_simulate_options_times_accepts_numpy_arrays(self):
+        options = roadrunner.SimulateOptions()
+        options.times = numpy.array([0.0, 1.0, 2.0], dtype=numpy.float32)
+        self.assertEqual(list(options.times), [0.0, 1.0, 2.0])
+
+    def test_wrong_types_are_still_rejected(self):
+        with self.assertRaises(TypeError):
+            self.model.getFloatingSpeciesId("0")
+        with self.assertRaises(TypeError):
+            self.model.getFloatingSpeciesId(0.5)
+        with self.assertRaises(TypeError):
+            self.model.getFloatingSpeciesId(numpy.float64(0.5))
 
 
 if __name__ == "__main__":

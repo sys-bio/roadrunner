@@ -1,14 +1,6 @@
+# The roadrunner package is assembled from the SWIG-generated stub; see test/typing/README.md.
 [tool.ty.environment]
 python-version = "3.10"
-extra-paths = ["wrappers/Python"]
-
-[tool.ty.src]
-include = [
-    "wrappers/Python/roadrunner/*.pyi",
-    "wrappers/Python/roadrunner/named_array.py",
-    "wrappers/Python/roadrunner/stochastic/*.pyi",
-    "test/typing/*.py",
-]
 
 [tool.ty.rules]
 unused-ignore-comment = "error"
@@ -18,6 +10,7 @@ target-version = "py310"
 include = [
     "pyproject.toml",
     "wrappers/Python/roadrunner/*.pyi",
+    "wrappers/Python/roadrunner/complete_stub.py",
     "wrappers/Python/roadrunner/named_array.py",
     "wrappers/Python/roadrunner/stochastic/*.pyi",
     "test/typing/*.py",

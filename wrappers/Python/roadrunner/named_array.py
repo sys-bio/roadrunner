@@ -6,7 +6,7 @@ compiled extension into numpy arrays without using the numpy C API.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from types import EllipsisType
 from typing import (
     TYPE_CHECKING,
@@ -113,7 +113,68 @@ class NamedArray(np.ndarray):
                 return plain[:, self.colnames.index(key)].copy()
             if key in self.rownames:
                 return plain[self.rownames.index(key), :].copy()
-        return super().__getitem__(key)
+        result = super().__getitem__(key)
+        if isinstance(result, NamedArray) and result.ndim == 2 == self.ndim:
+            keys = key if isinstance(key, tuple) else (key,)
+            if len(keys) <= 2 and not any(k is None or k is Ellipsis for k in keys):
+                row_key, col_key = (*keys, slice(None))[:2]
+                result.rownames = self._names_after_indexing(self.rownames, 0, row_key)
+                result.colnames = self._names_after_indexing(self.colnames, 1, col_key)
+        return result
+
+    def _names_after_indexing(self, names: list[str], axis: int, key: Any) -> list[str]:
+        """Names that remain along ``axis`` after indexing it with ``key``."""
+        if len(names) != self.shape[axis]:
+            return []
+        kept = np.arange(self.shape[axis])[key]
+        return [names[i] for i in kept]
+
+    def __array_function__(
+        self,
+        func: Callable[..., Any],
+        types: Iterable[type],
+        args: Iterable[Any],
+        kwargs: Mapping[str, Any],
+    ) -> Any:
+        args = tuple(args)
+        result = super().__array_function__(func, types, args, kwargs)
+        if func is np.vstack:
+            axis: Any = 0
+        elif func is np.hstack:
+            axis = 1
+        elif func is np.concatenate:
+            axis = kwargs.get("axis", args[1] if len(args) > 1 else 0)
+        else:
+            return result
+        if (
+            axis not in (0, 1, -1, -2)
+            or not isinstance(result, np.ndarray)
+            or result.ndim != 2
+        ):
+            return result
+
+        arrays = args[0] if args else kwargs.get("tup", kwargs.get("arrays"))
+        stacked_axis = axis % 2
+        other_axis = 1 - stacked_axis
+
+        stacked_names = [_axis_names(a, stacked_axis) for a in arrays]
+        other_names = {
+            tuple(names) for a in arrays if (names := _axis_names(a, other_axis))
+        }
+        if len(other_names) > 1:
+            kind = "column" if other_axis == 1 else "row"
+            raise ValueError(
+                f"Cannot stack arrays with conflicting {kind} names: {sorted(other_names)}"
+            )
+
+        named = result.view(NamedArray)
+        names: list[list[str]] = [[], []]
+        if all(stacked_names):
+            names[stacked_axis] = [name for part in stacked_names for name in part]
+        if other_names:
+            names[other_axis] = list(next(iter(other_names)))
+        named.rownames, named.colnames = names
+        return named
 
     def __str__(self) -> str:
         plain = self.view(np.ndarray)
@@ -177,6 +238,22 @@ class NamedArray(np.ndarray):
 
         self.rownames = list(state["rownames"] or [])
         self.colnames = list(state["colnames"] or [])
+
+
+def _axis_names(array: Any, axis: int) -> list[str]:
+    """The names along ``axis`` of a 2D NamedArray, or an empty list if it has none.
+
+    Raises ValueError if the names are neither empty nor one per row/column.
+    """
+    if not isinstance(array, NamedArray) or array.ndim != 2:
+        return []
+    names = list(array.rownames if axis == 0 else array.colnames)
+    if names and len(names) != array.shape[axis]:
+        kind = "row" if axis == 0 else "column"
+        raise ValueError(
+            f"Cannot stack an array with {len(names)} {kind} names but {array.shape[axis]} {kind}s"
+        )
+    return names
 
 
 class _Buffer:

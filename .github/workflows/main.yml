@@ -287,8 +287,8 @@ jobs:
         if: matrix.platform.build_python == 'ON'
         shell: bash
         run: |
-          # The PyPI wheels carry a prebuilt SWIG. The Python stable ABI needs 4.4.1 or newer.
-          ${{ env.python_v1_exe }} -m pip install "swig>=4.4.1"
+          # The PyPI wheels carry a prebuilt SWIG. The Python stable ABI needs 4.4.1 or newer, and the generated type stubs need 4.5.1.
+          ${{ env.python_v1_exe }} -m pip install "swig>=4.5.1"
           scripts_dir=$(${{ env.python_v1_exe }} -c "import sysconfig; print(sysconfig.get_path('scripts').replace(chr(92), '/'))")
           if [ -f "${scripts_dir}/swig.exe" ]; then
             swig_exe="${scripts_dir}/swig.exe"

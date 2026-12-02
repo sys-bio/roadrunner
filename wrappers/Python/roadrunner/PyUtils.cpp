@@ -73,6 +73,9 @@ namespace rr {
     char *rrPyString_getString(PyObject *uni) {
         char *str = NULL;
         PyObject *bytes = PyUnicode_AsUTF8String(uni);
+        if (!bytes) {
+            return NULL;
+        }
         str = rr_strclone(PyBytes_AsString(bytes));
         Py_XDECREF(bytes);
         return str;
@@ -80,6 +83,10 @@ namespace rr {
 
     std::string rrPyString_getCPPString(PyObject *uni) {
         char *cstr = rrPyString_getString(uni);
+        if (!cstr) {
+            PyErr_Clear();
+            throw std::invalid_argument("could not convert Python string to UTF-8");
+        }
         std::string str(cstr);
         rr_strfree(cstr);
         return str;
@@ -114,6 +121,9 @@ namespace rr {
     char *rrPyString_AsString(PyObject *s) {
         char *str;
         PyObject *bytes = PyUnicode_AsUTF8String(s);
+        if (!bytes) {
+            return NULL;
+        }
         str = rr_strclone(PyBytes_AsString(bytes));
         Py_XDECREF(bytes);
         return str;
@@ -130,9 +140,18 @@ namespace rr {
             return NULL;
         }
 
-        //Get error message
-        char *pStrErrorMessage = rrPyString_AsString(pvalue);
-        return pStrErrorMessage;
+        // The value is a message in older Pythons and an exception instance in newer ones, so use str().
+        char *message = NULL;
+        PyObject *text = PyObject_Str(pvalue ? pvalue : ptype);
+        if (text) {
+            message = rrPyString_AsString(text);
+            Py_DECREF(text);
+        }
+        PyErr_Clear();
+        Py_XDECREF(ptype);
+        Py_XDECREF(pvalue);
+        Py_XDECREF(ptraceback);
+        return message;
     }
 
     PyObject *Variant_to_py(const Setting &var) {
@@ -153,11 +172,11 @@ namespace rr {
         }
 
         if (type == typeid(std::uint64_t)) {
-            return PyLong_FromUnsignedLong(var.get<std::uint64_t>());
+            return PyLong_FromUnsignedLongLong(var.get<std::uint64_t>());
         }
 
         if (type == typeid(std::int64_t)) {
-            return PyLong_FromLong(var.get<std::int64_t>());
+            return PyLong_FromLongLong(var.get<std::int64_t>());
         }
 
         if (type == typeid(std::int32_t)) {
@@ -222,17 +241,16 @@ namespace rr {
             var = (bool) (py == Py_True);
             return var;
         } else if (PyLong_Check(py)) {
-            // need to check for overflow.
-            var = std::int64_t(PyLong_AsLong(py));
+            // need to check for overflow. long is 32 bit on Windows, so convert via long long.
+            var = std::int64_t(PyLong_AsLongLong(py));
 
             // Borrowed reference.
             PyObject *err = PyErr_Occurred();
             if (err) {
                 char *message = rrGetPyErrMessage();
                 std::stringstream ss;
-                ss << "Could not convert Python long to C ";
-                ss << sizeof(long) * 8 << " bit long: ";
-                ss << std::string(message);
+                ss << "Could not convert Python int to a C 64 bit integer: ";
+                ss << (message ? message : "unknown error");
                 // clear error, raise our own
                 PyErr_Clear();
                 rr_strfree(message);
@@ -244,13 +262,99 @@ namespace rr {
         } else if (PyFloat_Check(py)) {
             var = PyFloat_AsDouble(py);
             return var;
-        } else if (PyList_Check(py)) {
+        } else if (PySequence_Check(py) && !PyBytes_Check(py) && !PyByteArray_Check(py)) {
+            // Lists, tuples, numpy arrays and other sequences of numbers.
+            // An array with no dimensions holds one number, and with more than one it is not a vector.
+            PyObject *ndimObj = PyObject_GetAttrString(py, "ndim");
+            if (ndimObj) {
+                long ndim = PyLong_AsLong(ndimObj);
+                Py_DECREF(ndimObj);
+                if (ndim == -1 && PyErr_Occurred()) {
+                    PyErr_Clear();
+                } else if (ndim == 0) {
+                    PyObject *scalar = PyObject_CallMethod(py, "item", nullptr);
+                    if (!scalar) {
+                        PyErr_Clear();
+                        throw invalid_argument("could not convert Python 0-d array to a number");
+                    }
+                    Setting result;
+                    try {
+                        result = Variant_from_py(scalar);
+                    } catch (...) {
+                        Py_DECREF(scalar);
+                        throw;
+                    }
+                    Py_DECREF(scalar);
+                    return result;
+                } else if (ndim > 1) {
+                    throw invalid_argument("only one dimensional arrays can be converted to a vector");
+                }
+            } else {
+                PyErr_Clear();
+            }
+            // Iterate rather than index, because a pandas Series indexes by label.
+            PyObject *iterator = PyObject_GetIter(py);
+            if (!iterator) {
+                PyErr_Clear();
+                throw invalid_argument("could not convert Python sequence to a vector");
+            }
             std::vector<double> data;
-            for (Py_ssize_t i = 0; i < PyList_Size(py); i++) {
-                PyObject *value = PyList_GetItem(py, i);
-                data.push_back(PyFloat_AsDouble(value));
+            while (PyObject *item = PyIter_Next(iterator)) {
+                double d = PyFloat_AsDouble(item);
+                Py_DECREF(item);
+                if (d == -1.0 && PyErr_Occurred()) {
+                    PyErr_Clear();
+                    Py_DECREF(iterator);
+                    throw invalid_argument("could not convert Python sequence element to a number");
+                }
+                data.push_back(d);
+            }
+            Py_DECREF(iterator);
+            if (PyErr_Occurred()) {
+                PyErr_Clear();
+                throw invalid_argument("could not convert Python sequence element to a number");
             }
             return data;
+        } else if (PyNumber_Check(py)) {
+            // Other numeric types, such as numpy.bool_, numpy integers, numpy.float32 and fractions.Fraction.
+            std::string typeName;
+            PyObject *type = PyObject_Type(py);
+            PyObject *nameObj = type ? PyObject_GetAttrString(type, "__name__") : nullptr;
+            const char *name = nameObj ? PyUnicode_AsUTF8AndSize(nameObj, nullptr) : nullptr;
+            if (name) {
+                typeName = name;
+            }
+            Py_XDECREF(nameObj);
+            Py_XDECREF(type);
+            PyErr_Clear();
+
+            if (typeName == "bool_" || typeName == "bool") {
+                var = (bool) (PyObject_IsTrue(py) == 1);
+                return var;
+            }
+            if (PyIndex_Check(py)) {
+                // Convert to an exact Python int and let the integer branch above handle it.
+                PyObject *index = PyNumber_Index(py);
+                if (!index) {
+                    PyErr_Clear();
+                    throw invalid_argument("could not convert Python integer to a C integer");
+                }
+                try {
+                    var = Variant_from_py(index);
+                } catch (...) {
+                    Py_DECREF(index);
+                    throw;
+                }
+                Py_DECREF(index);
+                return var;
+            }
+            double d = PyFloat_AsDouble(py);
+            if (d == -1.0 && PyErr_Occurred()) {
+                PyErr_Clear();
+                throw invalid_argument("could not convert Python number to a float");
+            }
+            var = d;
+            return var;
         }
 
 
@@ -517,6 +621,11 @@ namespace rr {
      */
     PyObject *rrDoubleMatrix_to_py(const rr::Matrix<double> *m, bool copy_result) {
         rr::Matrix<double> *mat = const_cast<rr::Matrix<double> *>(m);
+        // ls::DoubleMatrix cannot be built from an empty vector of vectors.
+        if (mat->numRows() == 0) {
+            ls::DoubleMatrix empty;
+            return doublematrix_to_py(&empty, false, copy_result);
+        }
 //        bool structured_result = true;
 //        if (mat->rowNames.empty() && mat->colNames.empty()) {
 //            structured_result = false;
@@ -617,7 +726,13 @@ namespace rr {
 
         while (PyDict_Next(py, &pos, &pkey, &pvalue)) {
             if (PyUnicode_Check(pkey)) {
-                std::string key(rrPyString_AsString(pkey));
+                char *ckey = rrPyString_AsString(pkey);
+                if (!ckey) {
+                    PyErr_Clear();
+                    throw invalid_argument("could not convert dictionary key to UTF-8");
+                }
+                std::string key(ckey);
+                rr_strfree(ckey);
                 Setting value = Variant_from_py(pvalue);
 
                 dict->setItem(key, value);

@@ -2,11 +2,18 @@
 // Module Name
 %module(directors="1", docstring="The RoadRunner SBML Simulation Engine, (c) 2009-2014 Andy Somogyi and Herbert Sauro","threads"=1) roadrunner
 
+// Python type hints for the roadrunner.pyi stub that SWIG writes (-pyi).
+%include "roadrunner_typing.i"
+
 // Keep windows.h from defining min and max macros, which break the C++ headers.
 %begin %{
 #if defined(_WIN32) && !defined(NOMINMAX)
 #define NOMINMAX
 #endif
+
+// Let numpy scalars and arrays (np.int64, np.float32, integer arrays, ...) convert to C int,
+// double and std::vector<double> arguments. Strings and non-integral floats for ints are still rejected.
+#define SWIG_PYTHON_CAST_MODE
 %}
 
 // most methods should leave the GIL locked, no point to extra overhead
@@ -148,6 +155,10 @@
 
 // correct mapping of unsigned integers
 %include "rr_stdint.i"
+
+// rrOSSpecifics.h defines uint, but SWIG does not read it. Without this SWIG treats uint as an
+// opaque type and its parameters reject Python ints.
+typedef unsigned int uint;
 
 // all the documentation goes here.
 %include "rr_docstrings.txt"
@@ -581,6 +592,9 @@ size_t sigtrap();
 
 
 %{
+
+typedef PyObject* rr_FloatArray;
+typedef PyObject* rr_StrList;
 
 typedef int (rr::ExecutableModel::*getValuesPtr)(size_t, int const*, double*);
 typedef string (ExecutableModel::*getNamePtr)(int);
@@ -1210,30 +1224,13 @@ namespace std { class ostream{}; }
     }
 
     void _setSimulateOptionsTimes(rr::SimulateOptions* opt, PyObject* list) {
-        // Verify that input is a list
-        if (!PyList_Check(list)) {
-            PyErr_Format(PyExc_TypeError, "The argument must be of list or subtype of list.");
+        // Accepts any sequence of numbers (list, tuple, numpy array).
+        std::vector<double> newTimes;
+        if (!rr::py_to_doubles(list, newTimes)) {
             return;
         }
-        std::vector<double> newTimes;
-        for (unsigned int j = 0; j < PyList_Size(list); ++j) {
-            PyObject* pval = PyList_GetItem(list, j);
-            double val;
-            // Verify that pval is a number
-            if (PyFloat_Check(pval)) {
-                val = PyFloat_AsDouble(pval);
-            }
-            else if (PyIndex_Check(pval)) {
-                val = PyLong_AsLong(pval);
-            }
-            else {
-                PyErr_Format(PyExc_TypeError, "The entries in the list must be numbers.");
-                return;
-            }
-            newTimes.push_back(val);
-        }
         opt->setTimes(newTimes);
-     }
+    }
 
     /**
      * returns the SelectionRecord vector python list of strings.
@@ -1558,19 +1555,21 @@ namespace std { class ostream{}; }
 
             '''
 
+            import collections
+            import sys
+            import warnings
+            import numpy as np
+
             # fix issue #401 - this will check if a list was positioned at 3rd position. This allows users to
             # omit positional arguement points. This is un-Pythonic, but implemented for the sake of novice users.
-            if type(points) == list:
+            if isinstance(points, (list, tuple, np.ndarray)):
                 selections = points
                 points = None
 
             # check for errors
-            import collections
-            import sys
-            import warnings
             if selections is not None:
-                # check that selections is a sequence
-                if not isinstance(selections, collections.abc.Sequence):
+                # check that selections is a sequence (lists, tuples and numpy arrays are all fine)
+                if not isinstance(selections, (collections.abc.Sequence, np.ndarray)):
                     raise ValueError('Expected a sequence type for selections')
 
                 # check that selections contains only strings
@@ -1629,7 +1628,7 @@ namespace std { class ostream{}; }
 
 
             if selections is not None:
-                self.timeCourseSelections = selections
+                self.timeCourseSelections = list(selections)
 
             if times is not None:
                 if start is not None or end is not None or points is not None or steps is not None:
@@ -2208,25 +2207,10 @@ namespace std { class ostream{}; }
     }
 
     void _setTimes(PyObject* list) {
-        if (!PyList_Check(list)) {
-            PyErr_Format(PyExc_TypeError, "The argument must be of list or subtype of list.");
-            return;
-        }
+        // Accepts any sequence of numbers (list, tuple, numpy array).
         std::vector<double> newTimes;
-        for (unsigned int j = 0; j < PyList_Size(list); ++j) {
-            PyObject* pval = PyList_GetItem(list, j);
-            double val;
-            if (PyFloat_Check(pval)) {
-                val = PyFloat_AsDouble(pval);
-            }
-            else if (PyIndex_Check(pval)) {
-                val = PyLong_AsLong(pval);
-            }
-            else {
-                PyErr_Format(PyExc_TypeError, "The entries in the list must be numbers.");
-                return;
-            }
-            newTimes.push_back(val);
+        if (!rr::py_to_doubles(list, newTimes)) {
+            return;
         }
         ($self)->setTimes(newTimes);
     }
@@ -2407,14 +2391,25 @@ namespace std { class ostream{}; }
 
 
 
+/**
+ * Return types of the ExecutableModel getters that build their Python object directly.
+ * SWIG passes the object through, and the pytyping typemaps in roadrunner_typing.i
+ * name the result type: a numpy float64 array and a list of str.
+ */
+typedef PyObject* rr_FloatArray;
+typedef PyObject* rr_StrList;
+%typemap(out) rr_FloatArray, rr_StrList {
+    $result = $1;
+}
+
 %extend rr::ExecutableModel
 {
 
     /**
      * creates a function signature of
-     * SWIGINTERN PyObject *rr_ExecutableModel_getIds(rr::ExecutableModel *self,int types);
+     * SWIGINTERN rr_StrList rr_ExecutableModel_getIds(rr::ExecutableModel *self,int types);
      */
-    PyObject *getIds(int types) {
+    rr_StrList getIds(int types) {
         std::list<std::string> ids;
 
         ($self)->getIds(types, ids);
@@ -2437,9 +2432,9 @@ namespace std { class ostream{}; }
 
     /**
      * creates a function signature of
-     * SWIGINTERN PyObject *rr_ExecutableModel_getEventIds(rr::ExecutableModel *self);
+     * SWIGINTERN rr_StrList rr_ExecutableModel_getEventIds(rr::ExecutableModel *self);
      */
-    PyObject *getEventIds() {
+    rr_StrList getEventIds() {
         std::list<std::string> ids;
 
         ($self)->getEventIds(ids);
@@ -2464,106 +2459,106 @@ namespace std { class ostream{}; }
      ** get values section
      ***/
 
-    PyObject *getFloatingSpeciesAmounts(size_t len, int const *indx) {
+    rr_FloatArray getFloatingSpeciesAmounts(size_t len, int const *indx) {
         return _ExecutableModel_getValues($self, &rr::ExecutableModel::getFloatingSpeciesAmounts,
                                           &rr::ExecutableModel::getNumFloatingSpecies, len, indx);
     }
 
-    PyObject *getFloatingSpeciesAmounts() {
+    rr_FloatArray getFloatingSpeciesAmounts() {
         return _ExecutableModel_getValues($self, &rr::ExecutableModel::getFloatingSpeciesAmounts,
                                           &rr::ExecutableModel::getNumFloatingSpecies, (size_t)0, (int const*)0);
     }
 
-    PyObject *getFloatingSpeciesConcentrationRates(size_t len, int const *indx) {
+    rr_FloatArray getFloatingSpeciesConcentrationRates(size_t len, int const *indx) {
         return _ExecutableModel_getValues($self, &rr::ExecutableModel::getFloatingSpeciesConcentrationRates,
                                          &rr::ExecutableModel::getNumIndFloatingSpecies,  len, indx);
     }
 
-    PyObject *getFloatingSpeciesConcentrationRates() {
+    rr_FloatArray getFloatingSpeciesConcentrationRates() {
         return _ExecutableModel_getValues($self, &rr::ExecutableModel::getFloatingSpeciesConcentrationRates,
                                           &rr::ExecutableModel::getNumIndFloatingSpecies, (size_t)0, (int const*)0);
     }
 
-    PyObject *getFloatingSpeciesConcentrations(size_t len, int const *indx) {
+    rr_FloatArray getFloatingSpeciesConcentrations(size_t len, int const *indx) {
         return _ExecutableModel_getValues($self, &rr::ExecutableModel::getFloatingSpeciesConcentrations,
                                          &rr::ExecutableModel::getNumFloatingSpecies,  len, indx);
     }
 
-    PyObject *getFloatingSpeciesConcentrations() {
+    rr_FloatArray getFloatingSpeciesConcentrations() {
         return _ExecutableModel_getValues($self, &rr::ExecutableModel::getFloatingSpeciesConcentrations,
                                           &rr::ExecutableModel::getNumFloatingSpecies, (size_t)0, (int const*)0);
     }
 
-    PyObject *getBoundarySpeciesAmounts(size_t len, int const *indx) {
+    rr_FloatArray getBoundarySpeciesAmounts(size_t len, int const *indx) {
         return _ExecutableModel_getValues($self, &rr::ExecutableModel::getBoundarySpeciesAmounts,
                                          &rr::ExecutableModel::getNumBoundarySpecies,  len, indx);
     }
 
-    PyObject *getBoundarySpeciesAmounts() {
+    rr_FloatArray getBoundarySpeciesAmounts() {
         return _ExecutableModel_getValues($self, &rr::ExecutableModel::getBoundarySpeciesAmounts,
                                           &rr::ExecutableModel::getNumBoundarySpecies, (size_t)0, (int const*)0);
     }
 
-    PyObject *getBoundarySpeciesConcentrations(size_t len, int const *indx) {
+    rr_FloatArray getBoundarySpeciesConcentrations(size_t len, int const *indx) {
         return _ExecutableModel_getValues($self, &rr::ExecutableModel::getBoundarySpeciesConcentrations,
                                          &rr::ExecutableModel::getNumBoundarySpecies,  len, indx);
     }
 
-    PyObject *getBoundarySpeciesConcentrations() {
+    rr_FloatArray getBoundarySpeciesConcentrations() {
         return _ExecutableModel_getValues($self, &rr::ExecutableModel::getBoundarySpeciesConcentrations,
                                           &rr::ExecutableModel::getNumBoundarySpecies, (size_t)0, (int const*)0);
     }
-    PyObject *getGlobalParameterValues(size_t len, int const *indx) {
+    rr_FloatArray getGlobalParameterValues(size_t len, int const *indx) {
         return _ExecutableModel_getValues($self, &rr::ExecutableModel::getGlobalParameterValues,
                                          &rr::ExecutableModel::getNumGlobalParameters,  len, indx);
     }
 
-    PyObject *getGlobalParameterValues() {
+    rr_FloatArray getGlobalParameterValues() {
         return _ExecutableModel_getValues($self, &rr::ExecutableModel::getGlobalParameterValues,
                                           &rr::ExecutableModel::getNumGlobalParameters, (size_t)0, (int const*)0);
     }
 
-    PyObject *getCompartmentVolumes(size_t len, int const *indx) {
+    rr_FloatArray getCompartmentVolumes(size_t len, int const *indx) {
         return _ExecutableModel_getValues($self, &rr::ExecutableModel::getCompartmentVolumes,
                                          &rr::ExecutableModel::getNumCompartments,  len, indx);
     }
 
-    PyObject *getCompartmentVolumes() {
+    rr_FloatArray getCompartmentVolumes() {
         return _ExecutableModel_getValues($self, &rr::ExecutableModel::getCompartmentVolumes,
                                           &rr::ExecutableModel::getNumCompartments, (size_t)0, (int const*)0);
     }
 
-    PyObject *getConservedMoietyValues(size_t len, int const *indx) {
+    rr_FloatArray getConservedMoietyValues(size_t len, int const *indx) {
         return _ExecutableModel_getValues($self, &rr::ExecutableModel::getConservedMoietyValues,
                                          &rr::ExecutableModel::getNumConservedMoieties,  len, indx);
     }
 
-    PyObject *getConservedMoietyValues() {
+    rr_FloatArray getConservedMoietyValues() {
         return _ExecutableModel_getValues($self, &rr::ExecutableModel::getConservedMoietyValues,
                                           &rr::ExecutableModel::getNumConservedMoieties, (size_t)0, (int const*)0);
     }
 
-    PyObject *getReactionRates(size_t len, int const *indx) {
+    rr_FloatArray getReactionRates(size_t len, int const *indx) {
         return _ExecutableModel_getValues($self, &rr::ExecutableModel::getReactionRates,
                                          &rr::ExecutableModel::getNumReactions,  len, indx);
     }
 
-    PyObject *getReactionRates() {
+    rr_FloatArray getReactionRates() {
         return _ExecutableModel_getValues($self, &rr::ExecutableModel::getReactionRates,
                                           &rr::ExecutableModel::getNumReactions, (size_t)0, (int const*)0);
     }
 
-    PyObject *getFloatingSpeciesInitConcentrations() {
+    rr_FloatArray getFloatingSpeciesInitConcentrations() {
         return _ExecutableModel_getValues($self, &rr::ExecutableModel::getFloatingSpeciesInitConcentrations,
                                           &rr::ExecutableModel::getNumFloatingSpecies, (size_t)0, (int const*)0);
     }
 
-    PyObject *getFloatingSpeciesInitAmounts() {
+    rr_FloatArray getFloatingSpeciesInitAmounts() {
         return _ExecutableModel_getValues($self, &rr::ExecutableModel::getFloatingSpeciesInitAmounts,
                                           &rr::ExecutableModel::getNumFloatingSpecies, (size_t)0, (int const*)0);
     }
 
-    PyObject *getCompartmentInitVolumes() {
+    rr_FloatArray getCompartmentInitVolumes() {
         return _ExecutableModel_getValues($self, &rr::ExecutableModel::getCompartmentInitVolumes,
                                           &rr::ExecutableModel::getNumCompartments, (size_t)0, (int const*)0);
     }
@@ -2574,51 +2569,51 @@ namespace std { class ostream{}; }
      ***/
 
 
-    PyObject *getFloatingSpeciesIds() {
+    rr_StrList getFloatingSpeciesIds() {
         return rr_ExecutableModel_getIds($self, rr::SelectionRecord::FLOATING_AMOUNT);
     }
 
-    PyObject *getFloatingSpeciesConcentrationIds() {
+    rr_StrList getFloatingSpeciesConcentrationIds() {
         return rr_ExecutableModel_getIds($self, rr::SelectionRecord::FLOATING_CONCENTRATION);
     }
 
-    PyObject *getBoundarySpeciesIds() {
+    rr_StrList getBoundarySpeciesIds() {
         return rr_ExecutableModel_getIds($self, rr::SelectionRecord::BOUNDARY_AMOUNT);
     }
 
-    PyObject *getBoundarySpeciesConcentrationIds() {
+    rr_StrList getBoundarySpeciesConcentrationIds() {
         return rr_ExecutableModel_getIds($self, rr::SelectionRecord::BOUNDARY_CONCENTRATION);
     }
 
-    PyObject *getGlobalParameterIds() {
+    rr_StrList getGlobalParameterIds() {
         return rr_ExecutableModel_getIds($self, rr::SelectionRecord::GLOBAL_PARAMETER);
     }
 
-    PyObject *getCompartmentIds() {
+    rr_StrList getCompartmentIds() {
         return rr_ExecutableModel_getIds($self, rr::SelectionRecord::COMPARTMENT);
     }
 
-    PyObject *getConservedMoietyIds() {
+    rr_StrList getConservedMoietyIds() {
         return rr_ExecutableModel_getIds($self, rr::SelectionRecord::CONSERVED_MOIETY);
     }
 
-    PyObject *getReactionIds() {
+    rr_StrList getReactionIds() {
         return rr_ExecutableModel_getIds($self, rr::SelectionRecord::REACTION_RATE);
     }
 
-    PyObject *getStoichiometryIds() {
+    rr_StrList getStoichiometryIds() {
         return rr_ExecutableModel_getIds($self, rr::SelectionRecord::STOICHIOMETRY);
     }
 
-    PyObject *getFloatingSpeciesInitAmountIds() {
+    rr_StrList getFloatingSpeciesInitAmountIds() {
         return rr_ExecutableModel_getIds($self, rr::SelectionRecord::INITIAL_FLOATING_AMOUNT);
     }
 
-    PyObject *getFloatingSpeciesInitConcentrationIds() {
+    rr_StrList getFloatingSpeciesInitConcentrationIds() {
         return rr_ExecutableModel_getIds($self, rr::SelectionRecord::INITIAL_FLOATING_CONCENTRATION);
     }
 
-    PyObject *getEventIds() {
+    rr_StrList getEventIds() {
         return rr_ExecutableModel_getEventIds($self);
     }
 
