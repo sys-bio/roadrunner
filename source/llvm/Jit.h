@@ -375,6 +375,19 @@ namespace rrllvm {
          */
         FnMap externalFunctionSignatures() const;
 
+        /**
+         * @brief the addresses of the C library functions that createCLibraryFunctions
+         * declares (pow, exp, log, ...), by their names.
+         * @details these are the functions of the C runtime roadrunner itself is linked
+         * against. The jits bind the declarations to them, instead of to whatever the
+         * search of the symbols of the process finds first: on Windows ntdll.dll,
+         * ucrtbase.dll and msvcrt.dll all export pow, exp, log and the others, LLVM takes
+         * the one of the module that was loaded last, and their results differ in the
+         * last bits, so the results of a model would depend on the order in which the
+         * process loaded its libraries.
+         */
+        static std::unordered_map<std::string, void *> cLibraryFunctionAddresses();
+
 
         std::unique_ptr<llvm::LLVMContext> context;
         std::unique_ptr<llvm::Module> module;

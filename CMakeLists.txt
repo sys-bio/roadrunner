@@ -429,7 +429,7 @@ set(CMAKE_MODULE_PATH ${CMAKE_MODULE_PATH} "${DEPENDENCY_CMAKE_CONFIG_PATHS}")
 message(STATUS "CMAKE_PREFIX_PATH ${CMAKE_PREFIX_PATH}")
 # Minimum versions of the libroadrunner-deps libraries, checked once each is found.
 set(RR_MIN_SUNDIALS_VERSION 7.8.0)
-set(RR_MIN_SBML_VERSION 5.20.5)
+set(RR_MIN_SBML_VERSION 5.22.0)
 
 if (WIN32)
     set(SBML_TARGET_NAME "libsbml-static")

@@ -1616,7 +1616,7 @@ def getRRTestDir(starting_path=None, max_depth=4):
     # with parent directory
     return getRRTestDir(os.path.dirname(path))
 
-def testAllRRTestFiles(testDir=None):
+def runAllRRTestFiles(testDir=None):
     """
     Run a series of tests from a testing dir.
 
@@ -1725,8 +1725,8 @@ class RunTesterWithUnitTest(unittest.TestCase):
     def test_run_rrtests(self):
         # indicates 0 tests failed.
         # but will error if number of tests > 0 anyway
-        self.assertEqual(testAllRRTestFiles(), 0)
+        self.assertEqual(runAllRRTestFiles(), 0)
 
 
 if __name__ == "__main__":
-    testAllRRTestFiles()
+    runAllRRTestFiles()

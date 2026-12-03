@@ -123,7 +123,7 @@ endfunction()
 macro(add_rr_test_swig_library SWIG_TARGET_NAME SWIG_INTERFACE_FILE)
     # no harm in finding python here
     find_package(Python COMPONENTS Interpreter Development REQUIRED)
-    find_package(SWIG 4.4.1 REQUIRED
+    find_package(SWIG 4.5.1 REQUIRED
             COMPONENTS python
             )
     include(UseSWIG)
@@ -254,6 +254,8 @@ if (BUILD_PYTHON AND BUILD_TESTS)
             "../wrappers/Python/roadrunner/PyUtils.h"
             "../wrappers/Python/roadrunner/PyUtils.cpp"
             )
+    # It compiles its own copy of PyUtils.cpp, so it is rebuilt whenever the Python module is.
+    add_dependencies(roadrunner_python TestModelFactory)
 endif ()
 
 
@@ -331,7 +333,7 @@ if (BUILD_PYTHON AND BUILD_TESTS)
         # never got flushed to the real stdout ctest is watching.
         add_test(
                 NAME ${TestName}
-                COMMAND Python::Interpreter -m pytest -rPs --capture=tee-sys ${TestSourceFile}
+                COMMAND Python::Interpreter -m pytest -v -rPs --capture=tee-sys ${TestSourceFile}
                 WORKING_DIRECTORY "${RR_PYTHON_TESTING_BUILD_PREFIX}"
         )
         set_tests_properties(${TestName} PROPERTIES ENVIRONMENT

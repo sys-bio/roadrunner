@@ -96,6 +96,13 @@ namespace rrllvm {
             llvm::sys::DynamicLibrary::AddSymbol(fnName, addr);
         }
 
+        // the C library functions which createCLibraryFunctions declared are bound to the ones
+        // roadrunner is linked against, which the explicit symbols give before any search of the
+        // loaded libraries (see cLibraryFunctionAddresses)
+        for (auto [fnName, addr] : cLibraryFunctionAddresses()) {
+            llvm::sys::DynamicLibrary::AddSymbol(fnName, addr);
+        }
+
         // these call out to functions that create the necessary function if
         // not already been created before (see getCSRMatrixSetNZDecl)
         ModelDataIRBuilder::getCSRMatrixSetNZDecl(getModuleNonOwning());

@@ -52,13 +52,114 @@ class NamedArrayTests(unittest.TestCase):
         self.assertIsInstance(n.view(np.ndarray), np.ndarray)
         self.assertIsInstance(n.view(np.ma.MaskedArray), np.ma.MaskedArray)
 
-    def test_slice_is_named_array_with_empty_names(self):
+    def test_slice_keeps_the_matching_names(self):
         n = NamedArray((2, 3))
         n.rownames = ["R1", "R2"]
-        v = n[1:, :]
+        n.colnames = ["C1", "C2", "C3"]
+        v = n[1:, 1:]
         self.assertIsInstance(v, NamedArray)
-        self.assertEqual((1, 3), v.shape)
+        self.assertEqual((1, 2), v.shape)
+        self.assertEqual(v.rownames, ["R2"])
+        self.assertEqual(v.colnames, ["C2", "C3"])
+
+    def test_index_lists_and_masks_keep_the_matching_names(self):
+        n = NamedArray((3, 3))
+        n.rownames = ["R1", "R2", "R3"]
+        n.colnames = ["C1", "C2", "C3"]
+        v = n[[2, 0], :]
+        self.assertEqual(v.rownames, ["R3", "R1"])
+        self.assertEqual(v.colnames, ["C1", "C2", "C3"])
+        v = n[:, np.array([True, False, True])]
+        self.assertEqual(v.rownames, ["R1", "R2", "R3"])
+        self.assertEqual(v.colnames, ["C1", "C3"])
+
+    def test_slice_has_empty_names_when_they_do_not_match_the_shape(self):
+        n = NamedArray((2, 3))
+        n.rownames = ["R1"]
+        v = n[1:, :]
         self.assertEqual(v.rownames, [])
+        self.assertEqual(v.colnames, [])
+
+    def test_integer_index_has_no_names(self):
+        n = NamedArray((2, 3))
+        n.rownames = ["R1", "R2"]
+        n.colnames = ["C1", "C2", "C3"]
+        v = n[1, :]
+        self.assertEqual(v.rownames, [])
+        self.assertEqual(v.colnames, [])
+
+    @staticmethod
+    def _named(shape, rownames=None, colnames=None):
+        n = NamedArray(shape)
+        n[...] = 1.0
+        n.rownames = rownames or []
+        n.colnames = colnames or []
+        return n
+
+    def test_vstack_keeps_the_column_names_and_joins_the_row_names(self):
+        a = self._named((2, 2), ["a", "b"], ["X", "Y"])
+        b = self._named((1, 2), ["c"], ["X", "Y"])
+        v = np.vstack([a, b])
+        self.assertIsInstance(v, NamedArray)
+        self.assertEqual(v.shape, (3, 2))
+        self.assertEqual(v.rownames, ["a", "b", "c"])
+        self.assertEqual(v.colnames, ["X", "Y"])
+
+    def test_hstack_keeps_the_row_names_and_joins_the_column_names(self):
+        a = self._named((2, 2), ["a", "b"], ["X", "Y"])
+        b = self._named((2, 1), ["a", "b"], ["Z"])
+        h = np.hstack([a, b])
+        self.assertIsInstance(h, NamedArray)
+        self.assertEqual(h.rownames, ["a", "b"])
+        self.assertEqual(h.colnames, ["X", "Y", "Z"])
+
+    def test_concatenate_along_either_axis(self):
+        a = self._named((2, 2), ["a", "b"], ["X", "Y"])
+        down = np.concatenate([a, self._named((1, 2), ["c"], ["X", "Y"])])
+        self.assertEqual((down.rownames, down.colnames), (["a", "b", "c"], ["X", "Y"]))
+        across = np.concatenate([a, self._named((2, 1), None, ["Z"])], axis=1)
+        self.assertEqual((across.rownames, across.colnames), (["a", "b"], ["X", "Y", "Z"]))
+
+    def test_concatenate_with_axis_none_is_a_plain_array(self):
+        a = self._named((2, 2), ["a", "b"], ["X", "Y"])
+        flat = np.concatenate([a, a], axis=None)
+        self.assertEqual(flat.shape, (8,))
+        self.assertFalse(hasattr(flat, "colnames"))
+
+    def test_stacked_names_are_dropped_when_any_input_lacks_them(self):
+        a = self._named((2, 2), ["a", "b"], ["X", "Y"])
+        v = np.vstack([a, self._named((1, 2))])
+        self.assertEqual(v.rownames, [])
+        self.assertEqual(v.colnames, ["X", "Y"])
+
+    def test_missing_labels_are_not_an_error(self):
+        a = self._named((2, 2), ["a", "b"], ["X", "Y"])
+        for other in (np.ones((1, 2)), self._named((1, 2))):
+            v = np.vstack([a, other])
+            self.assertEqual(v.colnames, ["X", "Y"])
+            self.assertEqual(v.rownames, [])
+
+    def test_names_of_the_wrong_length_raise(self):
+        a = self._named((2, 2), ["a", "b"], ["X", "Y"])
+        b = self._named((1, 2), ["c"], ["X", "Y"])
+        b.colnames = ["only"]
+        with self.assertRaises(ValueError):
+            np.vstack([a, b])
+        b.colnames = ["X", "Y"]
+        b.rownames = ["c", "d"]
+        with self.assertRaises(ValueError):
+            np.vstack([a, b])
+
+    def test_conflicting_column_names_raise(self):
+        a = self._named((2, 2), ["a", "b"], ["X", "Y"])
+        for colnames in (["Y", "X"], ["X", "W"]):
+            with self.assertRaises(ValueError):
+                np.vstack([a, self._named((1, 2), ["c"], colnames)])
+
+    def test_conflicting_row_names_raise(self):
+        a = self._named((2, 2), ["a", "b"], ["X", "Y"])
+        with self.assertRaises(ValueError):
+            np.hstack([a, self._named((2, 1), ["b", "a"], ["Z"])])
 
     def test_assign_names(self):
         n = NamedArray((2, 3))

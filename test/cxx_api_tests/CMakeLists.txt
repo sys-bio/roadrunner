@@ -46,6 +46,8 @@ if (BUILD_PYTHON AND BUILD_TESTS)
             "../../wrappers/Python/roadrunner/PyUtils.cpp"
             "../../wrappers/Python/roadrunner/PyUtils.h"
             )
+    # It compiles its own copy of PyUtils.cpp, so it is rebuilt whenever the Python module is.
+    add_dependencies(roadrunner_python SettingTestsSwigAPI)
 endif ()
 
 
