@@ -333,7 +333,7 @@ if (BUILD_PYTHON AND BUILD_TESTS)
         # never got flushed to the real stdout ctest is watching.
         add_test(
                 NAME ${TestName}
-                COMMAND Python::Interpreter -m pytest -rPs --capture=tee-sys ${TestSourceFile}
+                COMMAND Python::Interpreter -m pytest -v -rPs --capture=tee-sys ${TestSourceFile}
                 WORKING_DIRECTORY "${RR_PYTHON_TESTING_BUILD_PREFIX}"
         )
         set_tests_properties(${TestName} PROPERTIES ENVIRONMENT

@@ -1899,5 +1899,16 @@ class NumpyArgumentTests(unittest.TestCase):
             self.model.getFloatingSpeciesId(numpy.float64(0.5))
 
 
+class SolverWithoutNativeObjectTests(unittest.TestCase):
+    """A solver proxy that was never given its native object fails cleanly."""
+
+    def test_missing_attributes_are_attribute_errors(self):
+        for cls in (roadrunner.Solver, roadrunner.Integrator, roadrunner.SteadyStateSolver):
+            with self.subTest(cls.__name__):
+                solver = cls.__new__(cls)
+                self.assertFalse(hasattr(solver, "no_such_attribute"))
+                self.assertFalse(hasattr(solver, "this"))
+
+
 if __name__ == "__main__":
     unittest.main()

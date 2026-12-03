@@ -2917,6 +2917,10 @@ typedef PyObject* rr_StrList;
             return x
 
         def __getattr__(self, name):
+            # An object with no native part has no settings; asking for them would look up
+            # "this" through this method again, without end.
+            if name == "this" or "this" not in self.__dict__:
+                raise AttributeError(name)
             if name in self.getSettings():
                 return Solver.getValue(self, name)
             elif name in self.__dict__:
@@ -3002,6 +3006,10 @@ typedef PyObject* rr_StrList;
             return x
 
         def __getattr__(self, name):
+            # An object with no native part has no settings; asking for them would look up
+            # "this" through this method again, without end.
+            if name == "this" or "this" not in self.__dict__:
+                raise AttributeError(name)
             if(name in self.getSettings()):
                 return Solver.getValue(self, name)
             elif name in self.__dict__:
@@ -3034,6 +3042,10 @@ typedef PyObject* rr_StrList;
             return x
 
         def __getattr__(self, name):
+            # An object with no native part has no settings; asking for them would look up
+            # "this" through this method again, without end.
+            if name == "this" or "this" not in self.__dict__:
+                raise AttributeError(name)
             if(name in self.getSettings()):
                 return Solver.getValue(self, name)
             elif name in self.__dict__:
