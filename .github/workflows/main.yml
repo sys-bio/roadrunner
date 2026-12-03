@@ -485,15 +485,32 @@ jobs:
           cd ${RUNNER_WORKSPACE}/build-roadrunner
           ctest --output-on-failure --verbose --tests-regex OpenBLASInfoTests
 
+      - name: Report the OpenBLAS kernel when Haswell is requested (macOS Intel)
+        if: matrix.platform.os_name == 'macos-15-intel' && matrix.build_tests == 'ON'
+        continue-on-error: true
+        shell: bash
+        env:
+          OPENBLAS_VERBOSE: 2
+          OPENBLAS_CORETYPE: Haswell
+        run: |
+          cd ${RUNNER_WORKSPACE}/build-roadrunner
+          ctest --output-on-failure --verbose --tests-regex OpenBLASInfoTests
+
+      - name: Get a backtrace of a crashing test with lldb (macOS Intel)
+        if: matrix.platform.os_name == 'macos-15-intel' && matrix.build_tests == 'ON'
+        continue-on-error: true
+        shell: bash
+        env:
+          OPENBLAS_VERBOSE: 2
+        run: |
+          cd ${RUNNER_WORKSPACE}/build-roadrunner/test/sundials-tests/SundialsSteadyStateTests
+          lldb --batch -o run -o bt -o "thread backtrace all" -- ${RUNNER_WORKSPACE}/build-roadrunner/bin/test_sundials_unit_svd --gtest_filter=SixByFiveMatrixTests.RightingularVectors
+
       - name: Run C RoadRunner tests
         if: matrix.platform.build_type == 'Release' && matrix.build_tests == 'ON' && github.event.inputs.timing != 'true'
         shell: bash
         run: |
           cd ${RUNNER_WORKSPACE}/build-roadrunner
-          if [ "${{ matrix.platform.os_name }}" == 'macos-15-intel' ]; then
-            # force the Nehalem kernels of OpenBLAS on macOS Intel
-            export OPENBLAS_CORETYPE=Nehalem
-          fi
           ${{ env.python_v2_exe || 'python3' }} $GITHUB_WORKSPACE/scripts/ctest_retry_stochastic.py -- --output-on-failure --verbose --extra-verbose --progress --parallel 4 --exclude-regex ython ${{ matrix.platform.os_type == 'macos' && '--label-exclude julia' || '' }}
 
       # Manual runs only (Actions > Run workflow > timing). Runs just the timing tests, then fails
