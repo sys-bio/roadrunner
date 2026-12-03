@@ -91,7 +91,12 @@ enum VersionStrOptions
     /**
      * the last commit.
      */
-    VERSIONSTR_GIT_COMMIT             = (0x1 << 6)
+    VERSIONSTR_GIT_COMMIT             = (0x1 << 6),
+
+    /**
+     * the CPU kernel set that OpenBLAS uses.
+     */
+    VERSIONSTR_OPENBLAS               = (0x1 << 7)
 };
 
 /**

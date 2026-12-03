@@ -5,6 +5,7 @@
 #include "gtest/gtest.h"
 #include "rrRoadRunner.h"
 #include "RoadRunnerTest.h"
+#include "rrVersionInfo.h"
 #include <filesystem>
 #include <Poco/Message.h>
 #include <Poco/Logger.h>
@@ -169,4 +170,10 @@ TEST_F(LoggerTests, setConsoleStream_) {
 
 }
 
-
+TEST(OpenBLASInfoTests, CoreNameIsReported) {
+    std::string info = getVersionStr(VERSIONSTR_OPENBLAS);
+    std::cout << info << std::endl;
+    const std::string prefix = "OpenBLAS core: ";
+    EXPECT_EQ(info.compare(0, prefix.size(), prefix), 0);
+    EXPECT_GT(info.size(), prefix.size());
+}
