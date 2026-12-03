@@ -467,11 +467,33 @@ jobs:
           cp conc* msvc* vcruntime* ${RUNNER_WORKSPACE}/install-roadrunner/bindings/julia/RoadRunner/lib/
           cp conc* msvc* vcruntime* ${RUNNER_WORKSPACE}/install-roadrunner/bindings/julia/RoadRunner/Antimony/lib/
 
+      - name: Record the CPU (macOS Intel)
+        if: matrix.platform.os_name == 'macos-15-intel'
+        continue-on-error: true
+        shell: bash
+        run: |
+          sysctl -n machdep.cpu.brand_string
+          sysctl machdep.cpu.features machdep.cpu.leaf7_features
+
+      - name: Report the OpenBLAS kernel selected by default (macOS Intel)
+        if: matrix.platform.os_name == 'macos-15-intel' && matrix.build_tests == 'ON'
+        continue-on-error: true
+        shell: bash
+        env:
+          OPENBLAS_VERBOSE: 2
+        run: |
+          cd ${RUNNER_WORKSPACE}/build-roadrunner
+          ctest --output-on-failure --verbose --tests-regex OpenBLASInfoTests
+
       - name: Run C RoadRunner tests
         if: matrix.platform.build_type == 'Release' && matrix.build_tests == 'ON' && github.event.inputs.timing != 'true'
         shell: bash
         run: |
           cd ${RUNNER_WORKSPACE}/build-roadrunner
+          if [ "${{ matrix.platform.os_name }}" == 'macos-15-intel' ]; then
+            # force the Nehalem kernels of OpenBLAS on macOS Intel
+            export OPENBLAS_CORETYPE=Nehalem
+          fi
           ${{ env.python_v2_exe || 'python3' }} $GITHUB_WORKSPACE/scripts/ctest_retry_stochastic.py -- --output-on-failure --verbose --extra-verbose --progress --parallel 4 --exclude-regex ython ${{ matrix.platform.os_type == 'macos' && '--label-exclude julia' || '' }}
 
       # Manual runs only (Actions > Run workflow > timing). Runs just the timing tests, then fails
