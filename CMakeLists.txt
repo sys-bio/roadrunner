@@ -529,6 +529,12 @@ if (UNIX AND NOT APPLE)
     add_link_options("LINKER:--exclude-libs,$<TARGET_FILE_NAME:Poco::Foundation>:$<TARGET_FILE_NAME:Poco::Net>:$<TARGET_FILE_NAME:Poco::XML>")
 endif ()
 
+# The Apple linker folds identical code blocks. The OpenBLAS assembly kernels contain identical
+# local-label blocks that are reached only by falling through, so folding leaves zeros behind.
+if (APPLE)
+    add_link_options("LINKER:-no_deduplicate")
+endif ()
+
 find_package(LLVM REQUIRED)
 
 if (RR_USE_KLU)

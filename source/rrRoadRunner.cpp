@@ -780,7 +780,7 @@ namespace rr {
 
     std::string RoadRunner::getExtendedVersionInfo() {
         std::stringstream info;
-        info << getVersionStr(VERSIONSTR_BASIC | VERSIONSTR_COMPILER | VERSIONSTR_DATE | VERSIONSTR_LIBSBML)
+        info << getVersionStr(VERSIONSTR_BASIC | VERSIONSTR_COMPILER | VERSIONSTR_DATE | VERSIONSTR_LIBSBML | VERSIONSTR_OPENBLAS)
              << std::endl;
         info << "Working Directory: " << getCWD() << std::endl;
         return info.str();
@@ -2076,6 +2076,8 @@ namespace rr {
              *  this function to initialize the native target assembly (asm) parser.
              */
             llvm::InitializeNativeTargetAsmParser();
+
+            rrLogInfo << getVersionStr(VERSIONSTR_OPENBLAS);
 
             llvmInitialized = true;
         }
