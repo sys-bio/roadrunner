@@ -1587,6 +1587,23 @@ namespace rr {
         void nameAlgebraicRules(libsbml::SBMLDocument* doc);
     }
 
+    // A document with no model gets an empty one, as a new RoadRunner has, unless libSBML
+    // reported errors reading it. Then the document is freed and rejected with those errors.
+    static void ensureModelInDocument(libsbml::SBMLDocument *doc) {
+        if (doc == nullptr) {
+            throw std::runtime_error("Fatal SBML error, the SBML could not be read");
+        }
+        if (doc->getModel() != nullptr) {
+            return;
+        }
+        if (doc->getNumErrors(libsbml::LIBSBML_SEV_ERROR) + doc->getNumErrors(libsbml::LIBSBML_SEV_FATAL) > 0) {
+            std::string errors = doc->getErrorLog()->toString();
+            delete doc;
+            throw std::runtime_error("Fatal SBML error, errors in sbml document: " + errors);
+        }
+        doc->createModel();
+    }
+
     void RoadRunner::load(const std::string &uriOrSbml, const Dictionary *dict) {
         std::string currentSBML = SBMLReader::read(uriOrSbml);
 
@@ -1625,6 +1642,7 @@ namespace rr {
             rrMtx.lock();
             libsbml::SBMLDocument* doc = reader.readSBMLFromString(currentSBML);
             rrMtx.unlock();
+            ensureModelInDocument(doc);
             impl->document.reset(doc);
             std::string md5 = rr::getSBMLMD5(currentSBML, (int)impl->loadOpt.modelGeneratorOpt);
 
@@ -6602,7 +6620,9 @@ namespace rr {
         std::string savedSBML;
         rr::loadBinary(*in, savedSBML);
         libsbml::SBMLReader reader;
-        impl->document.reset(reader.readSBMLFromString(savedSBML));
+        libsbml::SBMLDocument *savedDocument = reader.readSBMLFromString(savedSBML);
+        ensureModelInDocument(savedDocument);
+        impl->document.reset(savedDocument);
 
         //Restart the integrator and reset the model time
         impl->integrator->restart(impl->model->getTime());
@@ -6910,6 +6930,19 @@ namespace rr {
         regenerateModel(forceRegenerate);
     }
 
+    bool RoadRunner::getBoundary(const std::string &sid) {
+        using namespace libsbml;
+        Model *sbmlModel = impl->document->getModel();
+        Species *species = sbmlModel->getSpecies(sid);
+
+        if (species == NULL) {
+            throw std::invalid_argument(
+                    "Roadrunner::getBoundary failed, no species with ID " + sid + " existed in the model");
+        }
+
+        return species->getBoundaryCondition();
+    }
+
     void
     RoadRunner::setHasOnlySubstanceUnits(const std::string &sid, bool hasOnlySubstanceUnits, bool forceRegenerate) {
         using namespace libsbml;
@@ -7050,27 +7083,62 @@ namespace rr {
 
     void RoadRunner::setConstant(const std::string& sid, bool constant, bool forceRegenerate) {
         using namespace libsbml;
-        Model *sbmlModel = impl->document->getModel();
-        Species *species = sbmlModel->getSpecies(sid);
-        Parameter *parameter = sbmlModel->getParameter(sid);
-        Compartment *compartment = sbmlModel->getCompartment(sid);
+        SBase *element = impl->document->getModel()->getElementBySId(sid);
 
-        if (species != NULL) {
-            rrLog(Logger::LOG_DEBUG) << "Setting constant attribute for species " << sid << "..." << std::endl;
-            species->setConstant(constant);
-        } else if (parameter != NULL) {
-            rrLog(Logger::LOG_DEBUG) << "Setting constant attribute for parameter " << sid << "..." << std::endl;
-            parameter->setConstant(constant);
-        } else if (compartment != NULL) {
-            rrLog(Logger::LOG_DEBUG) << "Setting constant attribute for compartment " << sid << "..." << std::endl;
-            compartment->setConstant(constant);
-        } else {
+        if (element == NULL) {
             throw std::invalid_argument(
-                    "Roadrunner::setConstant failed, no species/ parameter/ compartment with ID " + sid +
-                    " existed in the model");
+                    "Roadrunner::setConstant failed, no species/ parameter/ compartment/ species reference with ID " +
+                    sid + " existed in the model");
+        }
+
+        switch (element->getTypeCode()) {
+            case SBML_SPECIES:
+                rrLog(Logger::LOG_DEBUG) << "Setting constant attribute for species " << sid << "..." << std::endl;
+                static_cast<Species *>(element)->setConstant(constant);
+                break;
+            case SBML_PARAMETER:
+                rrLog(Logger::LOG_DEBUG) << "Setting constant attribute for parameter " << sid << "..." << std::endl;
+                static_cast<Parameter *>(element)->setConstant(constant);
+                break;
+            case SBML_COMPARTMENT:
+                rrLog(Logger::LOG_DEBUG) << "Setting constant attribute for compartment " << sid << "..." << std::endl;
+                static_cast<Compartment *>(element)->setConstant(constant);
+                break;
+            case SBML_SPECIES_REFERENCE:
+                rrLog(Logger::LOG_DEBUG) << "Setting constant attribute for species reference " << sid << "..." << std::endl;
+                static_cast<SpeciesReference *>(element)->setConstant(constant);
+                break;
+            default:
+                throw std::invalid_argument(
+                        "Roadrunner::setConstant failed, " + sid +
+                        " is not a species, parameter, compartment, or species reference");
         }
 
         regenerateModel(forceRegenerate);
+    }
+
+    bool RoadRunner::getConstant(const std::string &sid) {
+        using namespace libsbml;
+        SBase *element = impl->document->getModel()->getElementBySId(sid);
+
+        if (element != NULL) {
+            switch (element->getTypeCode()) {
+                case SBML_SPECIES:
+                    return static_cast<Species *>(element)->getConstant();
+                case SBML_PARAMETER:
+                    return static_cast<Parameter *>(element)->getConstant();
+                case SBML_COMPARTMENT:
+                    return static_cast<Compartment *>(element)->getConstant();
+                case SBML_SPECIES_REFERENCE:
+                    return static_cast<SpeciesReference *>(element)->getConstant();
+                default:
+                    break;
+            }
+        }
+
+        throw std::invalid_argument(
+                "Roadrunner::getConstant failed, no species/ parameter/ compartment/ species reference with ID " + sid +
+                " exists in the model");
     }
 
 
@@ -7288,6 +7356,19 @@ namespace rr {
         reaction->setReversible(reversible);
 
         regenerateModel(forceRegenerate);
+    }
+
+    bool RoadRunner::getReversible(const std::string &rid) {
+        using namespace libsbml;
+        Model *sbmlModel = impl->document->getModel();
+        Reaction *reaction = sbmlModel->getReaction(rid);
+
+        if (reaction == NULL) {
+            throw std::invalid_argument(
+                    "Roadrunner::getReversible failed, no reaction with ID " + rid + " existed in the model");
+        }
+
+        return reaction->getReversible();
     }
 
 
@@ -7966,6 +8047,28 @@ namespace rr {
         regenerateModel(forceRegenerate, true);
     }
 
+    bool RoadRunner::getPersistent(const std::string &eid) {
+        using namespace libsbml;
+        Event *event = impl->document->getModel()->getEvent(eid);
+
+        if (impl->document->getLevel() < 3) {
+            throw std::runtime_error(
+                    "Roadrunner::getPersistent failed, current SBML level and version does not have persistent attribute in the trigger");
+        }
+
+        if (event == NULL) {
+            throw std::invalid_argument("Roadrunner::getPersistent failed, no event " + eid + " existed in the model");
+        }
+
+        Trigger *trigger = event->getTrigger();
+        if (trigger == NULL) {
+            throw std::invalid_argument(
+                    "Roadrunner::getPersistent failed, given event " + eid + " does not have a trigger");
+        }
+
+        return trigger->getPersistent();
+    }
+
     void RoadRunner::setTriggerInitialValue(const std::string &eid, bool initValue, bool forceRegenerate) {
         using namespace libsbml;
         Event *event = impl->document->getModel()->getEvent(eid);
@@ -7990,6 +8093,29 @@ namespace rr {
         trigger->setInitialValue(initValue);
 
         regenerateModel(forceRegenerate, true);
+    }
+
+    bool RoadRunner::getTriggerInitialValue(const std::string &eid) {
+        using namespace libsbml;
+        Event *event = impl->document->getModel()->getEvent(eid);
+
+        if (impl->document->getLevel() < 3) {
+            throw std::runtime_error(
+                    "Roadrunner::getTriggerInitialValue failed, current SBML level and version does not have initialValue attribute in the trigger");
+        }
+
+        if (event == NULL) {
+            throw std::invalid_argument(
+                    "Roadrunner::getTriggerInitialValue failed, no event " + eid + " existed in the model");
+        }
+
+        Trigger *trigger = event->getTrigger();
+        if (trigger == NULL) {
+            throw std::invalid_argument(
+                    "Roadrunner::getTriggerInitialValue failed, given event " + eid + " does not have a trigger");
+        }
+
+        return trigger->getInitialValue();
     }
 
 

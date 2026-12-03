@@ -65,7 +65,6 @@ class NamedArrayTests(unittest.TestCase):
         self.assertIsInstance(n, NamedArray)
         self.assertEqual((1, 3), v.shape)
 
-    @unittest.skip("This operation does not work. See comments in PyUtils::NamedArrayObject_Finalize_FromNamedArray")
     def test_init_from_template_with_rownames(self):
         n = NamedArray((2, 3))
         n.rownames = ['R1', 'R2']
@@ -74,7 +73,6 @@ class NamedArrayTests(unittest.TestCase):
         self.assertEqual((1, 3), v.shape)
         self.assertEqual(['R2'], v.rownames)
 
-    @unittest.skip("This operation does not work. See comments in PyUtils::NamedArrayObject_Finalize_FromNamedArray")
     def test_init_from_template_with_rownames_ref_count(self):
         nrow = 4
         ncol = 5
@@ -92,7 +90,6 @@ class NamedArrayTests(unittest.TestCase):
         self.assertEqual((2, 5), v.shape)
         self.assertEqual(['R3', 'R4'], v.rownames)
 
-    @unittest.skip("This operation does not work. See comments in PyUtils::NamedArrayObject_Finalize_FromNamedArray")
     def test_init_from_template_with_colnames_ref_count(self):
         n = NamedArray((2, 3))
         for i in range(2):
@@ -104,17 +101,15 @@ class NamedArrayTests(unittest.TestCase):
         print(v)
         self.assertGreaterEqual(2, sys.getrefcount(v.colnames))  # -1 for the reference used by getrefcount
         self.assertEqual((2, 2), v.shape)
-        self.assertEqual(['C1', 'C2'], v.colnames)
+        self.assertEqual(['C2', 'C3'], v.colnames)
 
-    @unittest.skip("AttributeError: 'numpy.ndarray' object has no attribute 'colnames'"
-                   "This isn't supported by NamedArray")
     def test_column_headings_after_vstack(self):
         n1 = NamedArray((3, 4))
-        n1.colnames = ['C1', 'C2', 'C3']
+        n1.colnames = ['C1', 'C2', 'C3', 'C4']
         n2 = NamedArray((3, 4))
-        n2.colnames = ['C1', 'C2', 'C3']
+        n2.colnames = ['C1', 'C2', 'C3', 'C4']
         n3 = np.vstack([n1, n2])
-        self.assertEqual(['C1', 'C2', 'C3'], n3.colnames)
+        self.assertEqual(['C1', 'C2', 'C3', 'C4'], n3.colnames)
 
     def test_rownames_when_empty(self):
         n = NamedArray((2, 3))

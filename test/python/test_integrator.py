@@ -184,6 +184,10 @@ class CVODEIntegratorTests(unittest.TestCase):
         self.integrator.setValue("absolute_tolerance", 1e-13)
         self.assertEqual(1e-13, self.integrator.getValue("absolute_tolerance"))
 
+    def test_absolute_tolerance_vector_can_be_set_back(self):
+        integrator = self.rr.getIntegrator()
+        integrator.setValue("absolute_tolerance", integrator.getAbsoluteToleranceVector())
+
     def test_stiff(self):
         self.integrator.setValue("stiff", False)
         self.assertFalse(self.integrator.getValue("stiff"))

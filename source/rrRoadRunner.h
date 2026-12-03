@@ -1089,6 +1089,13 @@ namespace rr {
         void setBoundary(const std::string &sid, bool boundaryCondition, bool forceRegenerate = true);
 
         /**
+         * Get the boundary condition of an existing species
+         * @param sid: the ID of the species
+         * @throws std::invalid_argument if there is no species with this ID
+         */
+        bool getBoundary(const std::string &sid);
+
+        /**
          * Set the hasOnlySubstanceUnits attribute for an existing species.
          * @param sid: the ID of a species
          * @param hasOnlySubstanceUnits: the value of hasOnlySubstanceUnits attribute to be set
@@ -1156,6 +1163,13 @@ namespace rr {
          */
         void setConstant(const std::string &sid, bool constant, bool forceRegenerate = true);
 
+        /**
+         * Get the constant attribute of an existing species/ parameter/ compartment
+         * @param sid: the ID of a species/ parameter/ compartment
+         * @throws std::invalid_argument if there is no species, parameter or compartment with this ID
+         */
+        bool getConstant(const std::string &sid);
+
 
         /*
         * Add a reaction to the current model
@@ -1214,6 +1228,13 @@ namespace rr {
         *					      set this flag to true only in the last call of editing
         */
         void setReversible(const std::string &rid, bool reversible, bool forceRegenerate = true);
+
+        /**
+         * Get the reversible attribute of an existing reaction in the current model
+         * @param rid: the ID of the reaction
+         * @throws std::invalid_argument if there is no reaction with this ID
+         */
+        bool getReversible(const std::string &rid);
 
 
         /*
@@ -1446,6 +1467,14 @@ namespace rr {
         */
         void setPersistent(const std::string &eid, bool persistent, bool forceRegenerate = true);
 
+        /**
+         * Get the persistent attribute of the trigger of the given event
+         * @param eid: the ID of the event of the trigger
+         * @throws std::runtime_error if the SBML level is lower than 3
+         * @throws std::invalid_argument if there is no such event, or it has no trigger
+         */
+        bool getPersistent(const std::string &eid);
+
         /*
         * Set the initial value attribute of the trigger of given event
         * @param eid: the ID of the event of the trigger
@@ -1458,6 +1487,14 @@ namespace rr {
         *					      set this flag to true only in the last call of editing
         */
         void setTriggerInitialValue(const std::string &eid, bool initValue, bool forceRegenerate = true);
+
+        /**
+         * Get the initial value attribute of the trigger of the given event
+         * @param eid: the ID of the event of the trigger
+         * @throws std::runtime_error if the SBML level is lower than 3
+         * @throws std::invalid_argument if there is no such event, or it has no trigger
+         */
+        bool getTriggerInitialValue(const std::string &eid);
 
         /*
         * Add priority to an existing event in the model

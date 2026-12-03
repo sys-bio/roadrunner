@@ -1247,9 +1247,13 @@ public:
     void setBoundary() {
         RoadRunner rr(SimpleFlux().str());
         ASSERT_EQ(0, rr.getBoundarySpeciesIds().size());
+        ASSERT_FALSE(rr.getBoundary("S1"));
         rr.setBoundary("S1", true, true);
         ASSERT_EQ(1, rr.getBoundarySpeciesIds().size());
-
+        ASSERT_TRUE(rr.getBoundary("S1"));
+        rr.setBoundary("S1", false, true);
+        ASSERT_FALSE(rr.getBoundary("S1"));
+        ASSERT_THROW(rr.getBoundary("missing"), std::invalid_argument);
 
     }
 
@@ -1353,20 +1357,12 @@ public:
         delete doc;
     }
 
-    /**
-     * We can set something to constant, but how can
-     * we verify that something *is* constant?
-     *
-     * LS:  The answer is that you can't; it's just a validation thing.  I suppose you could invalidate a model?
-     * Another option is to implement support for algebraic rules, which rely on the 'constant' flags, but
-     * that seems unlikely to happen any time soon.
-     */
-    void DISABLED_setConstant() {
+    void setConstant() {
         RoadRunner rr(SimpleFlux().str());
         rr.setConstant("S1", true, true);
-        auto x = rr.getBoundarySpeciesIds();
-        std::vector<std::string> expected({"S1"});
-        ASSERT_EQ(expected, x);
+        ASSERT_TRUE(rr.getConstant("S1"));
+        rr.setConstant("S1", false, true);
+        ASSERT_FALSE(rr.getConstant("S1"));
     }
 
     void addReactionFromSBML() {
@@ -1414,13 +1410,12 @@ public:
         ASSERT_EQ(2, rr.getGlobalParameterIds().size());
     }
 
-    /**
-     * We cannot "getReversible" with current API
-     * (Also, it doesn't affect the modeling at all.)
-     */
-    void DISABLED_setReversible() {
+    void setReversible() {
         RoadRunner rr(SimpleFlux().str());
         rr.setReversible("_J1", true, true);
+        ASSERT_TRUE(rr.getReversible("_J1"));
+        rr.setReversible("_J1", false, true);
+        ASSERT_FALSE(rr.getReversible("_J1"));
     }
 
     void setKineticLaw() {

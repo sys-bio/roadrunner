@@ -1,6 +1,8 @@
 import os
 import unittest
 
+import numpy
+
 import sys
 
 thisDir = os.path.dirname(os.path.realpath(__file__))
@@ -82,10 +84,10 @@ class SettingTests(unittest.TestCase):
         self.s.setCharType("t")
         self.assertEqual(self.s.getCharTypeAsSetting(), "t")
 
-    @unittest.skip("Not supported. Conversion from Python string to "
-                   "C++ will always go to std::string, not char or uchar")
     def testPyToCxx_uchar(self):
-        pass
+        # Python does not distinguish char from uchar, so this is only a string round trip.
+        self.s.setUCharType("u")
+        self.assertEqual(self.s.getUCharTypeAsSetting(), "u")
 
     def testPyToCxx_string(self):
         self.s.setStringType("I'm a Python string")
@@ -106,6 +108,19 @@ class SettingTests(unittest.TestCase):
     def testPyToCxx_int64(self):
         self.s.setInt64Type(9287646)
         self.assertEqual(self.s.getInt64TypeAsSetting(), 9287646)
+
+    def testPyToCxx_int64_beyond_32_bits(self):
+        for value in (2 ** 40, -(2 ** 40), 2 ** 63 - 1, -(2 ** 63)):
+            self.s.setInt64Type(value)
+            self.assertEqual(self.s.getInt64TypeAsSetting(), value)
+
+    def testPyToCxx_numpy_int64_beyond_32_bits(self):
+        self.s.setInt64Type(numpy.int64(2 ** 40))
+        self.assertEqual(self.s.getInt64TypeAsSetting(), 2 ** 40)
+
+    def testPyToCxx_int64_out_of_range(self):
+        with self.assertRaises(RuntimeError):
+            self.s.setInt64Type(2 ** 63)
 
     def testPyToCxx_uint64(self):
         self.s.setUint64Type(998763552)

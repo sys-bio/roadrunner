@@ -24,7 +24,7 @@ print(f"Running test_rrtests at {os.path.abspath(test_rrtests.__file__)}")
 
 roadrunner.sigtrap()
 
-test_rrtests.testAllRRTestFiles(test_data_dir)
+test_rrtests.runAllRRTestFiles(test_data_dir)
 
 
 

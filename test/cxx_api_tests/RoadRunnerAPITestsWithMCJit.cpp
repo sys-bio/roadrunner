@@ -466,8 +466,8 @@ TEST_F(RoadRunnerAPITestsWithMCJit, setInitConcentrationWithSetValue) {
     setInitConcentrationWithSetValue();
 }
 
-TEST_F(RoadRunnerAPITestsWithMCJit, DISABLED_setConstant){
-    DISABLED_setConstant();
+TEST_F(RoadRunnerAPITestsWithMCJit, setConstant){
+    setConstant();
 }
 
 TEST_F(RoadRunnerAPITestsWithMCJit, addReactionFromSBML){
@@ -486,8 +486,8 @@ TEST_F(RoadRunnerAPITestsWithMCJit, removeReactionButNotUnusedParameters){
     removeReactionButNotUnusedParameters();
 }
 
-TEST_F(RoadRunnerAPITestsWithMCJit, DISABLED_setReversible){
-    DISABLED_setReversible();
+TEST_F(RoadRunnerAPITestsWithMCJit, setReversible){
+    setReversible();
 }
 
 TEST_F(RoadRunnerAPITestsWithMCJit, setKineticLaw){
