@@ -474,6 +474,7 @@ jobs:
         run: |
           sysctl -n machdep.cpu.brand_string
           sysctl machdep.cpu.features machdep.cpu.leaf7_features
+          sysctl machdep.cpu.family machdep.cpu.model machdep.cpu.extfamily machdep.cpu.extmodel machdep.cpu.stepping
 
       - name: Show the linker and the link command of the C API library (macOS Intel)
         if: matrix.platform.os_name == 'macos-15-intel'
