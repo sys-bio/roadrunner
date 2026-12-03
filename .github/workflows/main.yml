@@ -475,6 +475,18 @@ jobs:
           sysctl -n machdep.cpu.brand_string
           sysctl machdep.cpu.features machdep.cpu.leaf7_features
 
+      - name: Show the linker and the link command of the C API library (macOS Intel)
+        if: matrix.platform.os_name == 'macos-15-intel'
+        continue-on-error: true
+        shell: bash
+        run: |
+          cd ${RUNNER_WORKSPACE}/build-roadrunner
+          xcode-select -p
+          clang --version
+          ld -v 2>&1 | head -n 3
+          echo "Link command of roadrunner_c_api:"
+          ninja -t commands roadrunner_c_api | tail -n 1
+
       - name: Report the OpenBLAS kernel selected by default (macOS Intel)
         if: matrix.platform.os_name == 'macos-15-intel' && matrix.build_tests == 'ON'
         continue-on-error: true
@@ -505,6 +517,44 @@ jobs:
         run: |
           cd ${RUNNER_WORKSPACE}/build-roadrunner/test/sundials-tests/SundialsSteadyStateTests
           lldb --batch -o run -o bt -o "thread backtrace all" -- ${RUNNER_WORKSPACE}/build-roadrunner/bin/test_sundials_unit_svd --gtest_filter=SixByFiveMatrixTests.RightingularVectors
+
+      - name: Get a backtrace of a crashing test with lldb, Haswell requested (macOS Intel)
+        if: matrix.platform.os_name == 'macos-15-intel' && matrix.build_tests == 'ON'
+        continue-on-error: true
+        shell: bash
+        env:
+          OPENBLAS_VERBOSE: 2
+          OPENBLAS_CORETYPE: Haswell
+        run: |
+          cd ${RUNNER_WORKSPACE}/build-roadrunner/test/sundials-tests/SundialsSteadyStateTests
+          lldb --batch -o run -o bt -o "thread backtrace all" -- ${RUNNER_WORKSPACE}/build-roadrunner/bin/test_sundials_unit_svd --gtest_filter=SixByFiveMatrixTests.RightingularVectors
+
+      - name: Run one MCA test with each OpenBLAS core forced (macOS Intel)
+        if: matrix.platform.os_name == 'macos-15-intel' && matrix.build_tests == 'ON'
+        continue-on-error: true
+        shell: bash
+        env:
+          OPENBLAS_VERBOSE: 2
+        run: |
+          cd ${RUNNER_WORKSPACE}/build-roadrunner
+          summary=""
+          for core in default Prescott Core2 Nehalem Barcelona Sandybridge Haswell Zen Bulldozer Piledriver Steamroller Excavator; do
+            echo "::group::OPENBLAS_CORETYPE=${core}"
+            if [ "${core}" == 'default' ]; then
+              unset OPENBLAS_CORETYPE
+            else
+              export OPENBLAS_CORETYPE="${core}"
+            fi
+            if ctest --verbose --no-tests=error --tests-regex '^MCATests\.BimolecularEndUnscaledConcControlMatrix$'; then
+              result=PASSED
+            else
+              result=FAILED
+            fi
+            echo "::endgroup::"
+            summary="${summary}${core}: ${result}"$'\n'
+          done
+          echo "Results, one MCA test per forced OpenBLAS core:"
+          printf '%s' "${summary}"
 
       - name: Run C RoadRunner tests
         if: matrix.platform.build_type == 'Release' && matrix.build_tests == 'ON' && github.event.inputs.timing != 'true'
