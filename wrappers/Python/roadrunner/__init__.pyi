@@ -17,6 +17,7 @@ from .roadrunner import (
     VERSIONSTR_GIT_COMMIT as VERSIONSTR_GIT_COMMIT,
     VERSIONSTR_JITCOMPILER as VERSIONSTR_JITCOMPILER,
     VERSIONSTR_LIBSBML as VERSIONSTR_LIBSBML,
+    VERSIONSTR_OPENBLAS as VERSIONSTR_OPENBLAS,
     BasicDictionary as BasicDictionary,
     BasicNewtonIteration as BasicNewtonIteration,
     Compiler as Compiler,
