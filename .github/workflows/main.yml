@@ -467,17 +467,26 @@ jobs:
           cp conc* msvc* vcruntime* ${RUNNER_WORKSPACE}/install-roadrunner/bindings/julia/RoadRunner/lib/
           cp conc* msvc* vcruntime* ${RUNNER_WORKSPACE}/install-roadrunner/bindings/julia/RoadRunner/Antimony/lib/
 
-      - name: Record the CPU (Linux)
-        if: (matrix.platform.os_type == 'ubuntu' || matrix.platform.os_type == 'manylinux') && matrix.build_tests == 'ON'
+      - name: Record the CPU
         continue-on-error: true
         shell: bash
         run: |
-          grep -m1 'model name' /proc/cpuinfo
-          grep -m1 '^flags' /proc/cpuinfo | tr ' ' '\n' | grep -E '^(sse3|ssse3|sse4_1|sse4_2|avx|avx2|fma|fma4|bmi1|bmi2|avx512[a-z0-9_]*)$' | sort -u | tr '\n' ' '
-          echo
+          case "$(uname)" in
+            Darwin)
+              sysctl machdep.cpu.brand_string machdep.cpu.family machdep.cpu.model machdep.cpu.features machdep.cpu.leaf7_features 2>/dev/null || true
+              ;;
+            MINGW*|MSYS*|CYGWIN*)
+              powershell -NoProfile -Command "Get-CimInstance Win32_Processor | Select-Object Name, Description | Format-List" || true
+              ;;
+            *)
+              grep -m1 'model name' /proc/cpuinfo || true
+              grep -m1 '^flags' /proc/cpuinfo | tr ' ' '\n' | grep -E '^(sse3|ssse3|sse4_1|sse4_2|avx|avx2|fma|fma4|bmi1|bmi2|avx512[a-z0-9_]*)$' | sort -u | tr '\n' ' ' || true
+              echo
+              ;;
+          esac
 
-      - name: Report the OpenBLAS kernel selected by default (Linux)
-        if: (matrix.platform.os_type == 'ubuntu' || matrix.platform.os_type == 'manylinux') && matrix.build_tests == 'ON'
+      - name: Report the OpenBLAS kernel selected by default
+        if: matrix.build_tests == 'ON'
         continue-on-error: true
         shell: bash
         env:
@@ -485,50 +494,6 @@ jobs:
         run: |
           cd ${RUNNER_WORKSPACE}/build-roadrunner
           ctest --output-on-failure --verbose --tests-regex OpenBLASInfoTests
-
-      - name: Get a backtrace and the faulting instruction of a crashing test with gdb (Linux)
-        if: (matrix.platform.os_type == 'ubuntu' || matrix.platform.os_type == 'manylinux') && matrix.build_tests == 'ON'
-        continue-on-error: true
-        shell: bash
-        env:
-          OPENBLAS_VERBOSE: 2
-        run: |
-          if ! command -v gdb >/dev/null 2>&1; then
-            if [ "${{ matrix.platform.os_type }}" == 'manylinux' ]; then
-              yum install -y gdb
-            else
-              sudo apt-get update -qq && sudo apt-get install -y -qq gdb
-            fi
-          fi
-          cd ${RUNNER_WORKSPACE}/build-roadrunner/test/sundials-tests/SundialsSteadyStateTests
-          gdb --batch -ex run -ex bt -ex 'x/3i $pc' -ex 'info symbol $pc' -ex 'thread apply all bt' --args ${RUNNER_WORKSPACE}/build-roadrunner/bin/test_sundials_unit_svd --gtest_filter=SixByFiveMatrixTests.SingularValues
-
-      - name: Run one SVD test with each OpenBLAS core forced (Linux)
-        if: (matrix.platform.os_type == 'ubuntu' || matrix.platform.os_type == 'manylinux') && matrix.build_tests == 'ON'
-        continue-on-error: true
-        shell: bash
-        env:
-          OPENBLAS_VERBOSE: 2
-        run: |
-          cd ${RUNNER_WORKSPACE}/build-roadrunner
-          summary=""
-          for core in default Prescott Core2 Nehalem Sandybridge Haswell Zen; do
-            echo "::group::OPENBLAS_CORETYPE=${core}"
-            if [ "${core}" == 'default' ]; then
-              unset OPENBLAS_CORETYPE
-            else
-              export OPENBLAS_CORETYPE="${core}"
-            fi
-            if ctest --verbose --no-tests=error --tests-regex '^SixByFiveMatrixTests\.SingularValues$'; then
-              result=PASSED
-            else
-              result=FAILED
-            fi
-            echo "::endgroup::"
-            summary="${summary}${core}: ${result}"$'\n'
-          done
-          echo "Results, one SVD test per forced OpenBLAS core:"
-          printf '%s' "${summary}"
 
       - name: Run C RoadRunner tests
         if: matrix.platform.build_type == 'Release' && matrix.build_tests == 'ON' && github.event.inputs.timing != 'true'
