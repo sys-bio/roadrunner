@@ -4,6 +4,7 @@
 
 #include "gtest/gtest.h"
 #include "rrConfig.h"
+#include "rrLogger.h"
 #include "Poco/Path.h" // for Poco::Path::home, which is used in rrConfig.cpp
 #include <filesystem>
 #include <fstream>
@@ -301,3 +302,94 @@ TEST_F(ConfigTests, SetSeedToNighMaxValues) {
     seedstr = seed_as_setting.toString();
 }
 
+
+TEST_F(ConfigTests, NearZeroStepSizeByName) {
+    ASSERT_EQ(Config::METABOLIC_CONTROL_ANALYSIS_NEAR_ZERO_STEP_SIZE,
+              Config::stringToKey("METABOLIC_CONTROL_ANALYSIS_NEAR_ZERO_STEP_SIZE"));
+    ASSERT_DOUBLE_EQ(1.5e-8, Config::getDouble(Config::METABOLIC_CONTROL_ANALYSIS_NEAR_ZERO_STEP_SIZE));
+}
+
+TEST_F(ConfigTests, NearZeroStepSizeAcceptsPositiveNumbers) {
+    Config::setValue(Config::METABOLIC_CONTROL_ANALYSIS_NEAR_ZERO_STEP_SIZE, 1e-30);
+    EXPECT_DOUBLE_EQ(1e-30, Config::getDouble(Config::METABOLIC_CONTROL_ANALYSIS_NEAR_ZERO_STEP_SIZE));
+    // a whole number is stored as a double
+    Config::setValue(Config::METABOLIC_CONTROL_ANALYSIS_NEAR_ZERO_STEP_SIZE, 1);
+    EXPECT_DOUBLE_EQ(1.0, Config::getDouble(Config::METABOLIC_CONTROL_ANALYSIS_NEAR_ZERO_STEP_SIZE));
+}
+
+TEST_F(ConfigTests, NearZeroStepSizeRefusesOtherValues) {
+    const Config::Keys key = Config::METABOLIC_CONTROL_ANALYSIS_NEAR_ZERO_STEP_SIZE;
+    const double refused[] = {0.0, -1e-8, std::numeric_limits<double>::denorm_min(),
+                              std::numeric_limits<double>::infinity(),
+                              std::numeric_limits<double>::quiet_NaN()};
+    for (double value : refused) {
+        EXPECT_THROW(Config::setValue(key, value), std::invalid_argument) << value;
+    }
+    EXPECT_THROW(Config::setValue(key, 0), std::invalid_argument);
+    EXPECT_THROW(Config::setValue(key, true), std::invalid_argument);
+    EXPECT_THROW(Config::setValue(key, "small"), std::invalid_argument);
+    EXPECT_DOUBLE_EQ(1.5e-8, Config::getDouble(key));
+}
+
+TEST_F(ConfigTests, ReadConfigFileNearZeroStepSize) {
+    const Config::Keys key = Config::METABOLIC_CONTROL_ANALYSIS_NEAR_ZERO_STEP_SIZE;
+    {
+        std::ofstream of(fname);
+        of << "METABOLIC_CONTROL_ANALYSIS_NEAR_ZERO_STEP_SIZE: 0" << std::endl;
+        of << "LLJIT_NUM_THREADS: 3" << std::endl;
+    }
+    // a refused value is skipped, and the rest of the file is still read
+    Config::readConfigFile(fname.string());
+    EXPECT_DOUBLE_EQ(1.5e-8, Config::getDouble(key));
+    EXPECT_EQ(3, Config::getValue(Config::LLJIT_NUM_THREADS).getAs<int>());
+    {
+        std::ofstream of(fname);
+        of << "METABOLIC_CONTROL_ANALYSIS_NEAR_ZERO_STEP_SIZE: 2e-9" << std::endl;
+    }
+    Config::readConfigFile(fname.string());
+    EXPECT_DOUBLE_EQ(2e-9, Config::getDouble(key));
+}
+
+TEST_F(ConfigTests, ReadConfigFileAtInformationLogLevel) {
+    {
+        std::ofstream of(fname);
+        of << "STEADYSTATE_APPROX_MAX_STEPS: 77" << std::endl;
+        of << "SIMULATEOPTIONS_MINIMUM_TIMESTEP: 1e-4" << std::endl;
+        of << "STEADYSTATE_APPROX: true" << std::endl;
+        of << "LLJIT_NUM_THREADS: 3" << std::endl;
+    }
+    // each value read is logged at this level
+    const int level = Logger::getLevel();
+    Logger::setLevel(Logger::LOG_INFORMATION);
+    EXPECT_NO_THROW(Config::readConfigFile(fname.string()));
+    Logger::setLevel(level);
+    EXPECT_EQ(77, Config::getInt(Config::STEADYSTATE_APPROX_MAX_STEPS));
+    EXPECT_DOUBLE_EQ(1e-4, Config::getDouble(Config::SIMULATEOPTIONS_MINIMUM_TIMESTEP));
+    EXPECT_TRUE(Config::getBool(Config::STEADYSTATE_APPROX));
+    EXPECT_EQ(3, Config::getValue(Config::LLJIT_NUM_THREADS).getAs<int>());
+}
+
+// The first access to Config reads the configuration file.  That happens once
+// in a process, so it is checked in a new one.
+TEST(ConfigStartupDeathTest, ReadsConfigFileOnFirstAccess) {
+    ::testing::GTEST_FLAG(death_test_style) = "threadsafe";
+    const std::filesystem::path conf = std::filesystem::temp_directory_path() / "rr.config.startup";
+    {
+        std::ofstream of(conf);
+        of << "LLJIT_NUM_THREADS: 3" << std::endl;
+    }
+    // the new process inherits the environment
+#ifdef _WIN32
+    _putenv_s("ROADRUNNER_CONFIG", conf.string().c_str());
+#else
+    setenv("ROADRUNNER_CONFIG", conf.string().c_str(), 1);
+#endif
+    EXPECT_EXIT(std::exit(Config::getValue(Config::LLJIT_NUM_THREADS).getAs<int>()),
+                ::testing::ExitedWithCode(3), "");
+#ifdef _WIN32
+    _putenv_s("ROADRUNNER_CONFIG", "");
+#else
+    unsetenv("ROADRUNNER_CONFIG");
+#endif
+    std::filesystem::remove(conf);
+}

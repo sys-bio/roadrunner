@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cctype>
+#include <cmath>
 #include <cstdlib>
 #include <fstream> // ofstream
 #include <iterator>
@@ -144,7 +145,8 @@ namespace rr {
             Setting(0.02),                              // METABOLIC_CONTROL_ANALYSIS_DIFFERENTIAL_STEP_SIZE
             Setting(1.e-2),                             // METABOLIC_CONTROL_ANALYSIS_STEADY_STATE_THRESHOLD
             Setting(false),                             // MALLOC_TRIM_AFTER_LOAD
-            Setting(std::int64_t(1000000))              // ALGEBRAIC_RULE_MAX_FORMULA_SIZE
+            Setting(std::int64_t(1000000)),             // ALGEBRAIC_RULE_MAX_FORMULA_SIZE
+            Setting(1.5e-8)                             // METABOLIC_CONTROL_ANALYSIS_NEAR_ZERO_STEP_SIZE
     };
 
     // current values, initialised from defaultValues
@@ -180,7 +182,6 @@ namespace rr {
      * load the names of the keys and values into a std::map
      */
     static void getKeyNames(StringIntMap& keys) {
-        std::lock_guard lock(configMutex);
         keys["LOADSBMLOPTIONS_CONSERVED_MOIETIES"] =
             rr::Config::LOADSBMLOPTIONS_CONSERVED_MOIETIES;
         keys["LOADSBMLOPTIONS_RECOMPILE"] = rr::Config::LOADSBMLOPTIONS_RECOMPILE;
@@ -270,6 +271,7 @@ namespace rr {
         keys["METABOLIC_CONTROL_ANALYSIS_STEADY_STATE_THRESHOLD"] = rr::Config::METABOLIC_CONTROL_ANALYSIS_STEADY_STATE_THRESHOLD;
         keys["MALLOC_TRIM_AFTER_LOAD"] = rr::Config::MALLOC_TRIM_AFTER_LOAD;
         keys["ALGEBRAIC_RULE_MAX_FORMULA_SIZE"] = rr::Config::ALGEBRAIC_RULE_MAX_FORMULA_SIZE;
+        keys["METABOLIC_CONTROL_ANALYSIS_NEAR_ZERO_STEP_SIZE"] = rr::Config::METABOLIC_CONTROL_ANALYSIS_NEAR_ZERO_STEP_SIZE;
 
         // add space after develop keys to clean up merging.
 
@@ -386,10 +388,27 @@ namespace rr {
         return "";
     }
 
+    // Returns the value to store for key, and throws std::invalid_argument if
+    // the key does not accept it.
+    static Setting checkedValue(Config::Keys key, Setting value) {
+        if (key != Config::METABOLIC_CONTROL_ANALYSIS_NEAR_ZERO_STEP_SIZE) {
+            return value;
+        }
+        if (value.isNumeric()) {
+            const double step = value.getAs<double>();
+            // isnormal is false for zero, subnormals, infinity and NaN
+            if (step > 0 && std::isnormal(step)) {
+                return Setting(step);
+            }
+        }
+        throw std::invalid_argument("METABOLIC_CONTROL_ANALYSIS_NEAR_ZERO_STEP_SIZE must be a positive, "
+                                    "finite, normal number, not " + value.toString());
+    }
+
     void Config::setValue(Keys key, Setting value) {
         readDefaultConfig();
         CHECK_RANGE(key);
-        values[key] = std::move(value);
+        values[key] = checkedValue(key, std::move(value));
     }
 
     void Config::resetToDefaults() {
@@ -431,10 +450,17 @@ namespace rr {
             if (nmatch == 3) {
                 StringIntMap::const_iterator i = keys.find(matches[1]);
                 if (i != keys.end()) {
-                    values[i->second] = Setting::parse((matches[2]));
+                    const Setting parsed = Setting::parse((matches[2]));
+                    try {
+                        values[i->second] = checkedValue(static_cast<Keys>(i->second), parsed);
+                    }
+                    catch (const std::invalid_argument &e) {
+                        rrLog(Logger::LOG_WARNING) << "ignoring a value in " << path << ": " << e.what();
+                        continue;
+                    }
                     rrLog(Logger::LOG_INFORMATION)
                         << "read key " << i->first
-                        << " with value: " << values[i->second].get<std::string>();
+                        << " with value: " << values[i->second].toString();
                 }
                 else {
                     rrLog(Logger::LOG_WARNING)
@@ -602,6 +628,8 @@ namespace rr {
             return Config::MALLOC_TRIM_AFTER_LOAD;
         else if (key == "ALGEBRAIC_RULE_MAX_FORMULA_SIZE")
             return Config::ALGEBRAIC_RULE_MAX_FORMULA_SIZE;
+        else if (key == "METABOLIC_CONTROL_ANALYSIS_NEAR_ZERO_STEP_SIZE")
+            return Config::METABOLIC_CONTROL_ANALYSIS_NEAR_ZERO_STEP_SIZE;
 
         else
             throw std::runtime_error("No such config key: '" + key + "'");

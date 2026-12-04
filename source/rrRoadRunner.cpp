@@ -52,7 +52,6 @@
 #include <list>
 #include <math.h>
 #include <cmath>
-#include <limits>
 #include <memory>
 #include <thread>
 #include <thread_pool.hpp>
@@ -99,29 +98,20 @@ namespace rr {
     /**
      * @brief step for the central finite differences of the metabolic control analysis
      *
-     * The metabolic control analysis differentiates rates numerically with a
-     * 4th order central stencil, evaluated at `value +/- h` and `value +/- 2h`.
-     * The step is relative to the value differentiated by, so that it stays in
-     * the scale of that value.
-     *
-     * Two cases need an absolute step instead. A value of zero has no scale of
-     * its own, and a tiny value gives a step so small that the roundoff of the
-     * rate evaluation dominates the difference quotient. Both are floored at
-     * `sqrt(epsilon)` ~ 1.5e-8, the usual floor for a first derivative: it is
-     * large enough to keep roundoff out of the quotient and small enough to
-     * stay inside the region where a rate law is linear.
-     *
-     * The floor is an absolute step, not `diffStepSize` used as one - that is
-     * 0.02 by default and unrelated to the scale of any model, so near a value
-     * of zero it returned something that was not the derivative at all
-     * (sys-bio/roadrunner#1478).
+     * Rates are differentiated with a 4th order central stencil, evaluated at
+     * `value +/- h` and `value +/- 2h`. The step is `diffStepSize * value`, so
+     * that it stays in the scale of the value. Where that is below 1e-12, as at
+     * a value of zero, the step is the absolute
+     * Config::METABOLIC_CONTROL_ANALYSIS_NEAR_ZERO_STEP_SIZE.
      *
      * The sign of the step does not matter: the stencil is symmetric in `h`.
      */
     static double differentiationStepSize(double value, double diffStepSize) {
-        static const double minStep = std::sqrt(std::numeric_limits<double>::epsilon());
         const double hstep = diffStepSize * value;
-        return std::fabs(hstep) < minStep ? minStep : hstep;
+        if (std::fabs(hstep) < 1e-12) {
+            return Config::getDouble(Config::METABOLIC_CONTROL_ANALYSIS_NEAR_ZERO_STEP_SIZE);
+        }
+        return hstep;
     }
 
 
