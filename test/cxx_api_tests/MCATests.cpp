@@ -12,6 +12,7 @@
 #include "Matrix.h"
 #include "rrLogger.h"
 
+#include <cmath>
 #include <algorithm>
 #include <iostream>
 #include <sstream>
@@ -961,4 +962,107 @@ TEST_F(MCATests, FullJacobianLeavesInitialVolumesAlone) {
 
     ASSERT_NO_THROW(rr.getUnscaledElasticityMatrix());
     EXPECT_NEAR(rr.getValue("init(c)"), 1.0, 1e-12);
+}
+
+
+// ============================================================================
+// Regression tests for sys-bio/roadrunner#1478: the unscaled elasticity was
+// wrong at a concentration of zero, and wrong in sign in the model below.
+//
+// The finite-difference step is relative to the value differentiated by. When
+// that value was zero or tiny the relative step collapsed and the code fell
+// back to `diffStepSize` (0.02 by default) used as an absolute step. That step
+// has nothing to do with the scale of the model: here it is twice `Km`, so the
+// stencil left the region where the rate law is linear, evaluated the rate at
+// negative concentrations, and getuEE returned -591.1 instead of 1400 at a
+// concentration of zero.
+// ============================================================================
+
+class ElasticityNearZeroTests : public RoadRunnerTest {
+public:
+    ElasticityNearZeroTests() = default;
+
+    static constexpr double Vmax = 14.0;
+    static constexpr double Km = 0.01;
+
+    /**
+     * One reaction `J: S1 -> S2` in a compartment of size 1, with the rate
+     * `c * Vmax/Km * (S1 - S2) / (1 + S1/Km + S2/Km)` and both species at the
+     * concentration `s`, so that `dJ/dS1 = Vmax/Km / (1 + 2 s/Km)`.
+     */
+    static std::string sbml(const std::string &s) {
+        const std::string model = R"SBML(<?xml version="1.0" encoding="UTF-8"?>
+<sbml xmlns="http://www.sbml.org/sbml/level3/version2/core" level="3" version="2">
+ <model id="uec_near_zero">
+  <listOfCompartments><compartment id="c" size="1" constant="true"/></listOfCompartments>
+  <listOfSpecies>
+   <species id="S1" compartment="c" initialConcentration="@S@" hasOnlySubstanceUnits="false" boundaryCondition="false" constant="false"/>
+   <species id="S2" compartment="c" initialConcentration="@S@" hasOnlySubstanceUnits="false" boundaryCondition="false" constant="false"/>
+  </listOfSpecies>
+  <listOfParameters>
+   <parameter id="Vmax" value="14" constant="true"/>
+   <parameter id="Km" value="0.01" constant="true"/>
+  </listOfParameters>
+  <listOfReactions>
+   <reaction id="J" reversible="true">
+    <listOfReactants><speciesReference species="S1" stoichiometry="1" constant="true"/></listOfReactants>
+    <listOfProducts><speciesReference species="S2" stoichiometry="1" constant="true"/></listOfProducts>
+    <kineticLaw><math xmlns="http://www.w3.org/1998/Math/MathML"><apply><divide/>
+     <apply><times/><ci>c</ci><apply><divide/><ci>Vmax</ci><ci>Km</ci></apply><apply><minus/><ci>S1</ci><ci>S2</ci></apply></apply>
+     <apply><plus/><cn>1</cn><apply><divide/><ci>S1</ci><ci>Km</ci></apply><apply><divide/><ci>S2</ci><ci>Km</ci></apply></apply>
+    </apply></math></kineticLaw>
+   </reaction>
+  </listOfReactions>
+ </model>
+</sbml>)SBML";
+
+        std::string filled = model;
+        const std::string placeholder = "@S@";
+        for (size_t pos = filled.find(placeholder); pos != std::string::npos;
+             pos = filled.find(placeholder, pos)) {
+            filled.replace(pos, placeholder.size(), s);
+            pos += s.size();
+        }
+        return filled;
+    }
+
+    /// The analytical dJ/dS1 at S1 = S2 = s.
+    static double exactElasticity(double s) {
+        return Vmax / Km / (1 + 2 * s / Km);
+    }
+
+    void checkElasticity(const std::string &s, double sValue) const {
+        RoadRunner rr(sbml(s));
+        const double expected = exactElasticity(sValue);
+        EXPECT_NEAR(expected, rr.getuEE("J", "S1"), std::fabs(expected) * 1e-6)
+            << "unscaled elasticity at a concentration of " << s;
+    }
+};
+
+TEST_F(ElasticityNearZeroTests, UnscaledElasticityAtZeroConcentration) {
+    checkElasticity("0", 0.0);
+}
+
+TEST_F(ElasticityNearZeroTests, UnscaledElasticityAtTinyConcentration) {
+    checkElasticity("3.3e-14", 3.3e-14);
+}
+
+TEST_F(ElasticityNearZeroTests, UnscaledElasticityAwayFromZeroIsUnchanged) {
+    checkElasticity("1e-8", 1e-8);
+    checkElasticity("1e-4", 1e-4);
+    checkElasticity("1e-2", 1e-2);
+}
+
+TEST_F(ElasticityNearZeroTests, UnscaledElasticityMatrixAtZeroConcentration) {
+    RoadRunner rr(sbml("0"));
+    ls::DoubleMatrix uelast;
+    ASSERT_NO_THROW(uelast = rr.getUnscaledElasticityMatrix());
+
+    const std::vector<std::string> &cols = uelast.getColNames();
+    auto col = std::find(cols.begin(), cols.end(), "S1");
+    ASSERT_NE(col, cols.end()) << "no column for S1 in the unscaled elasticity matrix";
+    const int j = static_cast<int>(std::distance(cols.begin(), col));
+
+    const double expected = exactElasticity(0.0);
+    EXPECT_NEAR(expected, uelast(0, j), std::fabs(expected) * 1e-6);
 }

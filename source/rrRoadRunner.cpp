@@ -52,6 +52,7 @@
 #include <list>
 #include <math.h>
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <thread>
 #include <thread_pool.hpp>
@@ -94,6 +95,34 @@ namespace rr {
         Config::Keys key_;
         Setting value_;
     };
+
+    /**
+     * @brief step for the central finite differences of the metabolic control analysis
+     *
+     * The metabolic control analysis differentiates rates numerically with a
+     * 4th order central stencil, evaluated at `value +/- h` and `value +/- 2h`.
+     * The step is relative to the value differentiated by, so that it stays in
+     * the scale of that value.
+     *
+     * Two cases need an absolute step instead. A value of zero has no scale of
+     * its own, and a tiny value gives a step so small that the roundoff of the
+     * rate evaluation dominates the difference quotient. Both are floored at
+     * `sqrt(epsilon)` ~ 1.5e-8, the usual floor for a first derivative: it is
+     * large enough to keep roundoff out of the quotient and small enough to
+     * stay inside the region where a rate law is linear.
+     *
+     * The floor is an absolute step, not `diffStepSize` used as one - that is
+     * 0.02 by default and unrelated to the scale of any model, so near a value
+     * of zero it returned something that was not the derivative at all
+     * (sys-bio/roadrunner#1478).
+     *
+     * The sign of the step does not matter: the stencil is symmetric in `h`.
+     */
+    static double differentiationStepSize(double value, double diffStepSize) {
+        static const double minStep = std::sqrt(std::numeric_limits<double>::epsilon());
+        const double hstep = diffStepSize * value;
+        return std::fabs(hstep) < minStep ? minStep : hstep;
+    }
 
 
 // we can write a single function to pick the std::string lists out
@@ -2132,10 +2161,8 @@ namespace rr {
                 throw CoreException("Unable to locate variable: [" + parameterName + "]");
             }
 
-            double hstep = impl->roadRunnerOptions.diffStepSize * originalParameterValue;
-            if (fabs(hstep) < 1E-12) {
-                hstep = impl->roadRunnerOptions.diffStepSize;
-            }
+            double hstep = differentiationStepSize(originalParameterValue,
+                                                   impl->roadRunnerOptions.diffStepSize);
 
             impl->setParameterValue(parameterType, parameterIndex, originalParameterValue + hstep);
             fixDependentSpeciesValues(parameterIndex, ref);
@@ -3186,10 +3213,7 @@ namespace rr {
             double originalConc = 0;
             model->getFloatingSpeciesConcentrations(1, &j, &originalConc);
 
-            double hstep = diffStepSize * originalConc;
-            if (fabs(hstep) < 1E-12) {
-                hstep = diffStepSize;
-            }
+            double hstep = differentiationStepSize(originalConc, diffStepSize);
 
             try {
                 double value = originalConc + hstep;
@@ -3234,10 +3258,7 @@ namespace rr {
                                                           const std::string &parameterName, double diffStepSize) {
         double originalValue = rr.getValue(parameterName);
 
-        double hstep = diffStepSize * originalValue;
-        if (fabs(hstep) < 1E-12) {
-            hstep = diffStepSize;
-        }
+        double hstep = differentiationStepSize(originalValue, diffStepSize);
 
         double result = 0;
         try {
@@ -4540,10 +4561,8 @@ namespace rr {
             // Get the original parameter value
             originalParameterValue = impl->getParameterValue(parameterType, parameterIndex);
 
-            double hstep = impl->roadRunnerOptions.diffStepSize * originalParameterValue;
-            if (fabs(hstep) < 1E-12) {
-                hstep = impl->roadRunnerOptions.diffStepSize;
-            }
+            double hstep = differentiationStepSize(originalParameterValue,
+                                                   impl->roadRunnerOptions.diffStepSize);
 
             try {
                 impl->setParameterValue(parameterType, parameterIndex, originalParameterValue + hstep);
@@ -4800,10 +4819,7 @@ namespace rr {
                 (model->*getValuePtr)(1, &j, &tmp);
                 assert_similar(origCurrentVal, tmp);
 
-                double hstep = diffStepSize * origCurrentVal;
-                if (fabs(hstep) < 1E-12) {
-                    hstep = diffStepSize;
-                }
+                double hstep = differentiationStepSize(origCurrentVal, diffStepSize);
 
                 std::vector<double> fi = ratesWithSpeciesInitValue(j, origCurrentVal + hstep);
                 std::vector<double> fi2 = ratesWithSpeciesInitValue(j, origCurrentVal + 2 * hstep);
@@ -5980,10 +5996,8 @@ namespace rr {
                     throw (Exception("This parameterType is not supported in getUnscaledParameterElasticity"));
             }
 
-            double hstep = impl->roadRunnerOptions.diffStepSize * originalParameterValue;
-            if (fabs(hstep) < 1E-12) {
-                hstep = impl->roadRunnerOptions.diffStepSize;
-            }
+            double hstep = differentiationStepSize(originalParameterValue,
+                                                   impl->roadRunnerOptions.diffStepSize);
 
             double f1, f2, fi, fi2, fd, fd2;
             impl->changeParameter(parameterType, reactionIndex, parameterIndex, originalParameterValue, hstep);
