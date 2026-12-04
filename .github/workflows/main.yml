@@ -467,52 +467,17 @@ jobs:
           cp conc* msvc* vcruntime* ${RUNNER_WORKSPACE}/install-roadrunner/bindings/julia/RoadRunner/lib/
           cp conc* msvc* vcruntime* ${RUNNER_WORKSPACE}/install-roadrunner/bindings/julia/RoadRunner/Antimony/lib/
 
-      - name: Record the CPU (macOS Intel)
-        if: matrix.platform.os_name == 'macos-15-intel'
+      - name: Record the CPU (Linux)
+        if: (matrix.platform.os_type == 'ubuntu' || matrix.platform.os_type == 'manylinux') && matrix.build_tests == 'ON'
         continue-on-error: true
         shell: bash
         run: |
-          sysctl -n machdep.cpu.brand_string
-          sysctl machdep.cpu.features machdep.cpu.leaf7_features
-          sysctl machdep.cpu.family machdep.cpu.model machdep.cpu.extfamily machdep.cpu.extmodel machdep.cpu.stepping
+          grep -m1 'model name' /proc/cpuinfo
+          grep -m1 '^flags' /proc/cpuinfo | tr ' ' '\n' | grep -E '^(sse3|ssse3|sse4_1|sse4_2|avx|avx2|fma|fma4|bmi1|bmi2|avx512[a-z0-9_]*)$' | sort -u | tr '\n' ' '
+          echo
 
-      - name: Show the linker and the link command of the C API library (macOS Intel)
-        if: matrix.platform.os_name == 'macos-15-intel'
-        continue-on-error: true
-        shell: bash
-        run: |
-          cd ${RUNNER_WORKSPACE}/build-roadrunner
-          xcode-select -p
-          clang --version
-          ld -v 2>&1 | head -n 3
-          echo "Link command of roadrunner_c_api:"
-          ninja -t commands roadrunner_c_api | tail -n 1
-
-      - name: Inspect the linked OpenBLAS assembly in the C API library (macOS Intel)
-        if: matrix.platform.os_name == 'macos-15-intel'
-        continue-on-error: true
-        shell: bash
-        run: |
-          cd ${RUNNER_WORKSPACE}/build-roadrunner
-          for lib in lib/libroadrunner_c_api*.dylib; do
-            echo "=== ${lib}"
-            ls -l "${lib}"
-            echo "local .L text symbols: $(nm -n "${lib}" | grep -c ' t \.L')"
-            nm -n "${lib}" | grep -n -B2 -A2 '_dgemv_n_SANDYBRIDGE$'
-            otool -tvj -p _dgemv_n_SANDYBRIDGE "${lib}" | head -n 160
-          done
-
-      - name: Upload the C API library for inspection (macOS Intel)
-        if: always() && matrix.platform.os_name == 'macos-15-intel'
-        uses: actions/upload-artifact@main
-        with:
-          name: c-api-dylib-macos-intel-${{ matrix.platform.build_type }}
-          path: ${{ runner.workspace }}/build-roadrunner/lib/libroadrunner_c_api*.dylib
-          overwrite: true
-          if-no-files-found: warn
-
-      - name: Report the OpenBLAS kernel selected by default (macOS Intel)
-        if: matrix.platform.os_name == 'macos-15-intel' && matrix.build_tests == 'ON'
+      - name: Report the OpenBLAS kernel selected by default (Linux)
+        if: (matrix.platform.os_type == 'ubuntu' || matrix.platform.os_type == 'manylinux') && matrix.build_tests == 'ON'
         continue-on-error: true
         shell: bash
         env:
@@ -521,40 +486,25 @@ jobs:
           cd ${RUNNER_WORKSPACE}/build-roadrunner
           ctest --output-on-failure --verbose --tests-regex OpenBLASInfoTests
 
-      - name: Report the OpenBLAS kernel when Haswell is requested (macOS Intel)
-        if: matrix.platform.os_name == 'macos-15-intel' && matrix.build_tests == 'ON'
-        continue-on-error: true
-        shell: bash
-        env:
-          OPENBLAS_VERBOSE: 2
-          OPENBLAS_CORETYPE: Haswell
-        run: |
-          cd ${RUNNER_WORKSPACE}/build-roadrunner
-          ctest --output-on-failure --verbose --tests-regex OpenBLASInfoTests
-
-      - name: Get a backtrace of a crashing test with lldb (macOS Intel)
-        if: matrix.platform.os_name == 'macos-15-intel' && matrix.build_tests == 'ON'
+      - name: Get a backtrace and the faulting instruction of a crashing test with gdb (Linux)
+        if: (matrix.platform.os_type == 'ubuntu' || matrix.platform.os_type == 'manylinux') && matrix.build_tests == 'ON'
         continue-on-error: true
         shell: bash
         env:
           OPENBLAS_VERBOSE: 2
         run: |
+          if ! command -v gdb >/dev/null 2>&1; then
+            if [ "${{ matrix.platform.os_type }}" == 'manylinux' ]; then
+              yum install -y gdb
+            else
+              sudo apt-get update -qq && sudo apt-get install -y -qq gdb
+            fi
+          fi
           cd ${RUNNER_WORKSPACE}/build-roadrunner/test/sundials-tests/SundialsSteadyStateTests
-          lldb --batch -o run -o bt -o "thread backtrace all" -- ${RUNNER_WORKSPACE}/build-roadrunner/bin/test_sundials_unit_svd --gtest_filter=SixByFiveMatrixTests.RightingularVectors
+          gdb --batch -ex run -ex bt -ex 'x/3i $pc' -ex 'info symbol $pc' -ex 'thread apply all bt' --args ${RUNNER_WORKSPACE}/build-roadrunner/bin/test_sundials_unit_svd --gtest_filter=SixByFiveMatrixTests.SingularValues
 
-      - name: Get a backtrace of a crashing test with lldb, Haswell requested (macOS Intel)
-        if: matrix.platform.os_name == 'macos-15-intel' && matrix.build_tests == 'ON'
-        continue-on-error: true
-        shell: bash
-        env:
-          OPENBLAS_VERBOSE: 2
-          OPENBLAS_CORETYPE: Haswell
-        run: |
-          cd ${RUNNER_WORKSPACE}/build-roadrunner/test/sundials-tests/SundialsSteadyStateTests
-          lldb --batch -o run -o bt -o "thread backtrace all" -- ${RUNNER_WORKSPACE}/build-roadrunner/bin/test_sundials_unit_svd --gtest_filter=SixByFiveMatrixTests.RightingularVectors
-
-      - name: Run one MCA test with each OpenBLAS core forced (macOS Intel)
-        if: matrix.platform.os_name == 'macos-15-intel' && matrix.build_tests == 'ON'
+      - name: Run one SVD test with each OpenBLAS core forced (Linux)
+        if: (matrix.platform.os_type == 'ubuntu' || matrix.platform.os_type == 'manylinux') && matrix.build_tests == 'ON'
         continue-on-error: true
         shell: bash
         env:
@@ -562,14 +512,14 @@ jobs:
         run: |
           cd ${RUNNER_WORKSPACE}/build-roadrunner
           summary=""
-          for core in default Prescott Core2 Nehalem Barcelona Sandybridge Haswell Zen Bulldozer Piledriver Steamroller Excavator; do
+          for core in default Prescott Core2 Nehalem Sandybridge Haswell Zen; do
             echo "::group::OPENBLAS_CORETYPE=${core}"
             if [ "${core}" == 'default' ]; then
               unset OPENBLAS_CORETYPE
             else
               export OPENBLAS_CORETYPE="${core}"
             fi
-            if ctest --verbose --no-tests=error --tests-regex '^MCATests\.BimolecularEndUnscaledConcControlMatrix$'; then
+            if ctest --verbose --no-tests=error --tests-regex '^SixByFiveMatrixTests\.SingularValues$'; then
               result=PASSED
             else
               result=FAILED
@@ -577,7 +527,7 @@ jobs:
             echo "::endgroup::"
             summary="${summary}${core}: ${result}"$'\n'
           done
-          echo "Results, one MCA test per forced OpenBLAS core:"
+          echo "Results, one SVD test per forced OpenBLAS core:"
           printf '%s' "${summary}"
 
       - name: Run C RoadRunner tests
