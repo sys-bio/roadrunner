@@ -609,6 +609,20 @@ namespace rr {
             ALGEBRAIC_RULE_MAX_FORMULA_SIZE,
 
             /**
+             * The absolute step of the finite differences of the metabolic
+             * control analysis where the value differentiated by is zero, or
+             * so close to it that the relative step (diffStepSize times the
+             * value) is below 1e-12. It should be small compared to the scale
+             * on which the rates change with that value, and large enough
+             * that the change in the rates is not lost to roundoff. Must be a
+             * positive, finite, normal number, and other values are refused.
+             * A step that is too small for the model is accepted, and can give
+             * a wrong derivative, often zero, without any warning. 1.5e-8 by
+             * default.
+             */
+            METABOLIC_CONTROL_ANALYSIS_NEAR_ZERO_STEP_SIZE,
+
+            /**
              * Needs to be the last item in the enum, no mater how many
              * other items are added, this is used internally to create
              * a static array.

@@ -294,4 +294,11 @@ here. The variable type of the parameter is listed after the key name.
    in the presence of events.
 
 
+... attribute:: Config.METABOLIC_CONTROL_ANALYSIS_NEAR_ZERO_STEP_SIZE
+   :module: RoadRunner
+   :annotation: double
+
+   Set the 'fallback' step size for MCA calculations.
+
+   When varying values when calculating various MCA calculations like elasticities, roadrunner uses a step size of diffStepSize * value.  This can fail when the value is very small but the calculation requires a larger step size, or when the value is zero.  By default, this setting is 1.5e-8.  If calculations fail for a system where the value scale is larger, try increasing it; if the calculations fail for systems where the value scale is small, try decreasing it.
 
