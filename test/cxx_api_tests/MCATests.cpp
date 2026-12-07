@@ -1383,3 +1383,43 @@ TEST_F(McaStepSizeTests, RateRuleParameterElasticityAtSmallScale) {
     EXPECT_NEAR(smallSlope, rr.getuEE("J", "q"), smallSlope * 1e-5);
     EXPECT_NEAR(smallSlope, rr.getUnscaledParameterElasticity("J", "q"), smallSlope * 1e-5);
 }
+
+// getCC computes several steady states, each of which checks the model for
+// conserved moieties.
+class McaMoietyCheckTests : public RoadRunnerTest {
+};
+
+// Regenerating the model restores the default selections, so a custom selection
+// list that survives shows the model was not regenerated.
+TEST_F(McaMoietyCheckTests, NoRegenerationWithoutConservedMoieties) {
+    OpenLinearFlux openLinearFlux;
+    RoadRunner rr(openLinearFlux.str());
+    rr.setSelections(std::vector<std::string>{"time"});
+
+    rr.steadyState();
+    // S1 = kin / kf
+    EXPECT_NEAR(1.0, rr.getCC("S1", "kin"), 1e-4);
+    EXPECT_NEAR(-1.0, rr.getCC("S1", "kf"), 1e-4);
+    rr.setConservedMoietyAnalysis(false);
+
+    EXPECT_EQ(1u, rr.getSelections().size());
+    EXPECT_FALSE(rr.getConservedMoietyAnalysis());
+}
+
+// S1 + S2 is conserved, so S1 = kb * T / (kf + kb) and S2 = kf * T / (kf + kb).
+TEST_F(McaMoietyCheckTests, ControlCoefficientsWithConservedMoiety) {
+    SimpleFlux simpleFlux;
+    const double s1Expected = -0.1 / 0.11;
+    const double s2Expected = 0.01 / 0.11;
+
+    for (bool preset: {false, true}) {
+        SCOPED_TRACE(preset ? "conserved moiety analysis preset" : "automatic moiety analysis");
+        RoadRunner rr(simpleFlux.str());
+        rr.setConservedMoietyAnalysis(preset);
+        rr.steadyState();
+
+        EXPECT_NEAR(s1Expected, rr.getCC("S1", "kf"), 1e-4);
+        EXPECT_NEAR(s2Expected, rr.getCC("S2", "kf"), 1e-4);
+        EXPECT_EQ(preset, rr.getConservedMoietyAnalysis());
+    }
+}
