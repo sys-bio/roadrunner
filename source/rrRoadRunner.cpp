@@ -1792,6 +1792,29 @@ namespace rr {
     }
 
 
+    // Turns conserved moiety analysis on if the model has conserved moieties.
+    // The structural analysis is much cheaper than regenerating the model, so
+    // the model is only regenerated when there is something to convert.
+    // `sbml` must hold the model's current stoichiometries.
+    static void enableConservedMoietyAnalysisIfNeeded(RoadRunner &rr, const libsbml::Model *sbml) {
+        try {
+            if (ls::LibStructural(sbml).getDependentSpecies().empty()) {
+                return;
+            }
+            rr.setConservedMoietyAnalysis(true);
+            int numConservedMoieties = rr.getModel()->getNumConservedMoieties();
+            if (numConservedMoieties == 0) {
+                rr.setConservedMoietyAnalysis(false);
+            } else {
+                rrLog(Logger::LOG_WARNING) << "Turning on moiety conservation analysis because this model has "
+                                           << numConservedMoieties << " conserved moieties";
+            }
+        } catch (const std::exception &e) {
+            rrLog(Logger::LOG_WARNING) << "Skipping automatic conserved moiety analysis: " << e.what();
+            rr.setConservedMoietyAnalysis(false);
+        }
+    }
+
     double RoadRunner::mcaSteadyState() {
         if (!impl->model) {
             throw CoreException(gEmptyModelMessage);
@@ -1821,31 +1844,8 @@ namespace rr {
         if (getSteadyStateSolver()->getValue("auto_moiety_analysis")) {
             rrLog(Logger::LOG_DEBUG) << "Checking whether moiety conservation analysis is needed" << std::endl;
             if (!impl->loadOpt.getConservedMoietyConversion()) {
-                /*
-                 * Note this is an expensive operation. The other way
-                 * of determining need for moiety conservation is to
-                 * compute whether the jacobian matrix is singular
-                 * (with SVD::isSingular). This as it turns out, is even more
-                 * expensive.
-                 *
-                 * When moiety conversion checking is not possible, just
-                 * set moiety conservation analysis off.
-                 */
-                try {
-                    setConservedMoietyAnalysis(true);
-                    int numConservedMoieties = getModel()->getNumConservedMoieties();
-                    if (numConservedMoieties == 0) {
-                        setConservedMoietyAnalysis(false);
-                    } else {
-                        rrLog(Logger::LOG_WARNING) << "Turning on moiety conservation analysis "
-                                                      "because this model has " << numConservedMoieties
-                                                   << "conserved moieties";
-                    }
-                } catch (const std::exception &e) {
-                    rrLog(Logger::LOG_WARNING) << "Skipping automatic conserved moiety analysis: "
-                                                << e.what();
-                    setConservedMoietyAnalysis(false);
-                }
+                updateStoichiometriesWith(impl->document.get(), impl->model.get(), getReactionIds());
+                enableConservedMoietyAnalysisIfNeeded(*this, impl->document->getModel());
             }
         }
 
@@ -1943,6 +1943,7 @@ namespace rr {
 
         if (value == previousValue) {
             rrLog(lDebug) << "The compute and assign conservation laws flag already set to : " << toString(value);
+            return;
         }
 
         self.loadOpt.setConservedMoietyConversion(value);
@@ -4506,55 +4507,73 @@ namespace rr {
                 throw CoreException("Unable to locate variable: [" + variableNameMod + "]");
             }
 
-            //Save the current state before calculating the steady state so we can restore it later.
-            int nfloat = impl->model->getNumFloatingSpecies();
-            double *floats = new double[nfloat];
-            impl->model->getFloatingSpeciesAmounts(nfloat, 0, floats);
-            int nboundary = impl->model->getNumBoundarySpecies();
-            double *boundaries = new double[nboundary];
-            impl->model->getBoundarySpeciesAmounts(nboundary, 0, boundaries);
-            int ncomp = impl->model->getNumCompartments();
-            double *comps = new double[ncomp];
-            impl->model->getCompartmentVolumes(ncomp, 0, comps);
-            int nparam = impl->model->getNumGlobalParameters();
-            double *params = new double[nparam];
-            impl->model->getGlobalParameterValues(nparam, 0, params);
-            //std::stringstream* orig_state = saveStateS();
-
-            try {
-              mcaSteadyState();
-            }
-            catch (...) {
-              delete[] floats;
-              delete[] boundaries;
-              delete[] comps;
-              delete[] params;
-              throw;
-            }
             // Check for the parameter name
             if ((parameterIndex = impl->model->getGlobalParameterIndex(parameterName)) >= 0) {
                 parameterType = ptGlobalParameter;
-                originalParameterValue = 0;
-                impl->model->getGlobalParameterValues(1, &parameterIndex, &originalParameterValue);
             } else if ((parameterIndex = impl->model->getBoundarySpeciesIndex(parameterName)) >= 0) {
                 parameterType = ptBoundaryParameter;
-                originalParameterValue = 0;
-                impl->model->getBoundarySpeciesConcentrations(1, &parameterIndex, &originalParameterValue);
             } else if ((parameterIndex = impl->model->getConservedMoietyIndex(parameterName)) >= 0) {
                 parameterType = ptConservationParameter;
-                originalParameterValue = 0;
-                impl->model->getConservedMoietyValues(1, &parameterIndex, &originalParameterValue);
             } else {
                 throw CoreException("Unable to locate parameter: [" + parameterName + "]");
             }
 
-            // Get the original parameter value
-            originalParameterValue = impl->getParameterValue(parameterType, parameterIndex);
+            //Save the current state before calculating the steady state so we can restore it later.
+            int nfloat = impl->model->getNumFloatingSpecies();
+            std::vector<double> floats(nfloat);
+            impl->model->getFloatingSpeciesAmounts(nfloat, 0, floats.data());
+            int nboundary = impl->model->getNumBoundarySpecies();
+            std::vector<double> boundaries(nboundary);
+            impl->model->getBoundarySpeciesAmounts(nboundary, 0, boundaries.data());
+            int ncomp = impl->model->getNumCompartments();
+            std::vector<double> comps(ncomp);
+            impl->model->getCompartmentVolumes(ncomp, 0, comps.data());
+            int nparam = impl->model->getNumGlobalParameters();
+            std::vector<double> params(nparam);
+            impl->model->getGlobalParameterValues(nparam, 0, params.data());
 
-            double hstep = differentiationStepSize(originalParameterValue,
-                                                   impl->roadRunnerOptions.diffStepSize);
+            // Set if conserved moiety analysis is turned on here.
+            bool restoreMoietyAnalysis = false;
+            auto restoreState = [&]() {
+                // The saved values are indexed by the unconverted model.
+                if (restoreMoietyAnalysis) {
+                    setConservedMoietyAnalysis(false);
+                }
+                impl->model->setFloatingSpeciesAmounts(nfloat, 0, floats.data(), false);
+                impl->model->setBoundarySpeciesAmounts(nboundary, 0, boundaries.data(), false);
+                impl->model->setCompartmentVolumes(ncomp, 0, comps.data(), false);
+                impl->model->setGlobalParameterValues(nparam, 0, params.data(), false);
+            };
 
+            double result = 0;
             try {
+                // Convert conserved moieties once for all the steady state
+                // calculations below, so that none of them has to.
+                if (getSteadyStateSolver()->getValue("auto_moiety_analysis")) {
+                    if (!getConservedMoietyAnalysis()) {
+                        updateStoichiometriesWith(impl->document.get(), impl->model.get(), getReactionIds());
+                        enableConservedMoietyAnalysisIfNeeded(*this, impl->document->getModel());
+                        restoreMoietyAnalysis = getConservedMoietyAnalysis();
+                    }
+                }
+                if (restoreMoietyAnalysis) {
+                    // The conversion reorders the model's symbols.
+                    variableIndex = variableType == vtFlux
+                                    ? impl->model->getReactionIndex(variableNameMod)
+                                    : impl->model->getFloatingSpeciesIndex(variableNameMod);
+                    parameterIndex = parameterType == ptGlobalParameter
+                                     ? impl->model->getGlobalParameterIndex(parameterName)
+                                     : impl->model->getBoundarySpeciesIndex(parameterName);
+                }
+
+                mcaSteadyState();
+
+                // Get the original parameter value
+                originalParameterValue = impl->getParameterValue(parameterType, parameterIndex);
+
+                double hstep = differentiationStepSize(originalParameterValue,
+                                                       impl->roadRunnerOptions.diffStepSize);
+
                 impl->setParameterValue(parameterType, parameterIndex, originalParameterValue + hstep);
                 mcaSteadyState();
                 double fi = getVariableValue(variableType, variableIndex);
@@ -4576,36 +4595,16 @@ namespace rr {
                 double f1 = fd2 + 8 * fi;
                 double f2 = -(8 * fd + fi2);
 
-                // What ever happens, make sure we restore the original state
-                impl->model->setFloatingSpeciesAmounts(nfloat, 0, floats, false);
-                impl->model->setBoundarySpeciesAmounts(nboundary, 0, boundaries, false);
-                impl->model->setCompartmentVolumes(ncomp, 0, comps, false);
-                impl->model->setGlobalParameterValues(nparam, 0, params, false);
-                //loadStateS(orig_state);
-
-                delete[] floats;
-                delete[] boundaries;
-                delete[] comps;
-                delete[] params;
-
-                return 1 / (12 * hstep) * (f1 + f2);
+                result = 1 / (12 * hstep) * (f1 + f2);
             }
-            catch (...) //Catch anything... and do 'finalizeObject'
+            catch (...) //Catch anything... and restore the original state
             {
-                // What ever happens, make sure we restore the original state
-                impl->model->setFloatingSpeciesAmounts(nfloat, 0, floats);
-                impl->model->setBoundarySpeciesAmounts(nboundary, 0, boundaries);
-                impl->model->setCompartmentVolumes(ncomp, 0, comps);
-                impl->model->setGlobalParameterValues(nparam, 0, params);
-                //loadStateS(orig_state);
-
-                delete[] floats;
-                delete[] boundaries;
-                delete[] comps;
-                delete[] params;
-
+                restoreState();
                 throw;
             }
+
+            restoreState();
+            return result;
         }
         catch (const Exception &e) {
             throw CoreException(
@@ -4979,23 +4978,20 @@ namespace rr {
     }
 
 
-// Use the formula: ucc = -L Jac^-1 Nr
-// [Help("Compute the matrix of unscaled concentration control coefficients")]
-    ls::DoubleMatrix RoadRunner::getUnscaledConcentrationControlCoefficientMatrix() {
-        get_self();
-
-        check_model();
-
-        if (steadyState() > impl->roadRunnerOptions.steadyStateThreshold) {
-            if (steadyState() > 1E-2) {
-                //impl->simulateOpt.steps = orig_steps;
+    // Brings the model to the steady state at which control coefficients are computed.
+    static void steadyStateForControlCoefficients(RoadRunner &rr) {
+        if (rr.steadyState() > rr.getSteadyStateThreshold()) {
+            if (rr.steadyState() > 1E-2) {
                 throw CoreException("Unable to locate steady state during control coefficient computation");
             }
         }
+    }
 
-        // Compute the Jacobian first
-        ls::DoubleMatrix uelast = getUnscaledElasticityMatrix();
-
+    // Computes the unscaled concentration control coefficients, ucc = -L Jac^-1 Nr,
+    // from the unscaled elasticities at the current state.
+    static ls::DoubleMatrix unscaledConcentrationControlCoefficients(RoadRunner &rr, ExecutableModel *model,
+                                                                     LibStructural *ls,
+                                                                     ls::DoubleMatrix &uelast) {
         // Fetch Nr/L directly from LibStructural rather than through the
         // public getNrMatrix()/getLinkMatrix() wrappers -- those
         // intentionally preserve LibStructural's own native ordering for
@@ -5005,22 +5001,20 @@ namespace rr {
         // "independent species" dimension shared between Nr's rows and
         // L's columns is left untouched, since LibStructural already
         // keeps that dimension self-consistent between the two.
-        LibStructural *ls = getLibStruct();
-
         std::vector<std::string> nrRowLabels, nrColLabels;
         ls->getNrMatrixLabels(nrRowLabels, nrColLabels);
         ls::DoubleMatrix Nr = importLibStructMatrix(*ls->getNrMatrix(), nrRowLabels, nrColLabels,
-                                                     {}, getReactionIds());
+                                                     {}, rr.getReactionIds());
 
         std::vector<std::string> linkRowLabels, linkColLabels;
         ls->getLinkMatrixLabels(linkRowLabels, linkColLabels);
         ls::DoubleMatrix LinkMatrix = importLibStructMatrix(*ls->getLinkMatrix(), linkRowLabels, linkColLabels,
-                                                             getFloatingSpeciesIds(), {});
+                                                             rr.getFloatingSpeciesIds(), {});
 
         // Give each rate-rule floating species its own row in Nr and
         // column in L.
-        std::vector<int> rateRuleSlot = rateRuleSlotForFloatingSpecies(self.model.get());
-        extendNrAndLinkForRateRuleSpecies(Nr, LinkMatrix, getFloatingSpeciesIds(), rateRuleSlot);
+        std::vector<int> rateRuleSlot = rateRuleSlotForFloatingSpecies(model);
+        extendNrAndLinkForRateRuleSpecies(Nr, LinkMatrix, rr.getFloatingSpeciesIds(), rateRuleSlot);
 
         ls::DoubleMatrix T1 = mult(Nr, uelast);
         ls::DoubleMatrix Jac = mult(T1, LinkMatrix);
@@ -5038,12 +5032,23 @@ namespace rr {
         // Finally include the dependent set as well.
         ls::DoubleMatrix T4 = mult(LinkMatrix, T3); // Compute L (iwI - Jac)^-1 . Nr
 
-        T4.setRowNames(getFloatingSpeciesIds());
-        T4.setColNames(extendedProcessIds(*this, self.model.get(), rateRuleSlot));
-
-        //impl->simulateOpt.steps = orig_steps;
+        T4.setRowNames(rr.getFloatingSpeciesIds());
+        T4.setColNames(extendedProcessIds(rr, model, rateRuleSlot));
 
         return T4;
+    }
+
+// Use the formula: ucc = -L Jac^-1 Nr
+// [Help("Compute the matrix of unscaled concentration control coefficients")]
+    ls::DoubleMatrix RoadRunner::getUnscaledConcentrationControlCoefficientMatrix() {
+        get_self();
+
+        check_model();
+
+        steadyStateForControlCoefficients(*this);
+        ls::DoubleMatrix uelast = getUnscaledElasticityMatrix();
+
+        return unscaledConcentrationControlCoefficients(*this, self.model.get(), getLibStruct(), uelast);
     }
 
 
@@ -5081,8 +5086,9 @@ namespace rr {
 
         check_model();
 
-        ls::DoubleMatrix ucc = getUnscaledConcentrationControlCoefficientMatrix();
+        steadyStateForControlCoefficients(*this);
         ls::DoubleMatrix uec = getUnscaledElasticityMatrix();
+        ls::DoubleMatrix ucc = unscaledConcentrationControlCoefficients(*this, self.model.get(), getLibStruct(), uec);
 
         ls::DoubleMatrix T1 = mult(uec, ucc);
 
