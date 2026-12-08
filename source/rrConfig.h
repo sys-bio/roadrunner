@@ -95,6 +95,9 @@ namespace rr {
              * It takes a finite amount of time to generate the model value setting
              * functions, and if they are not needed, one may see some performance
              * gains, especially in very large models.
+             *
+             * A read-only model has no mutable initial conditions: when this is set,
+             * LOADSBMLOPTIONS_MUTABLE_INITIAL_CONDITIONS is ignored.
              */
             LOADSBMLOPTIONS_READ_ONLY,
 
@@ -320,7 +323,7 @@ namespace rr {
              * SelectionRecord::SelectionType.
              *
              * This value determines which values of the model are reset
-             * to their origin SBML specified values.
+             * to their current initial values.
              *
              * Current valid values can be a combination of:
              *
@@ -553,14 +556,18 @@ namespace rr {
 
             /**
              * Optimization level when using LLJit.
-             * Either NONE, LESS, DEFAULT or AGGRESSIVE
+             * Either NONE, LESS, DEFAULT or AGGRESSIVE.
+             * Defaults to NONE.
+             * In our tests, non-NONE optimization levels roughly doubled the model compilation time, with zero simulation speedup in most situations.  In some cases, Gillespie runs were slightly faster, but not enough to warrant a higher default optimization level.
              */
             LLJIT_OPTIMIZATION_LEVEL,
 
             /**
              * How many threads to use when building
-             * models with LLJit.
-             * Defaults to the number of cores
+             * models with LLJit. 0 compiles on the calling thread
+             * without a thread pool.
+             * Defaults to 0.
+             * Roadrunner's current architecture uses exactly one LLVM 'IR module', which are the elements used in LLJIT's parallelization when this value is >1.  '0' means 'compile on the calling thread', and in our tests, this was 5-35% faster than splitting this off to a separate thread, which happens when LLJIT_NUM_THREADS is 1 or more.
              */
             LLJIT_NUM_THREADS,
 
@@ -578,6 +585,42 @@ namespace rr {
              * The differential step size when calculating the scaled control coefficients of fluxes.
              */
             METABOLIC_CONTROL_ANALYSIS_STEADY_STATE_THRESHOLD,
+
+            /**
+             * Return freed heap memory to the operating system after a model
+             * has been compiled, by calling malloc_trim(0).
+             * Only has an effect with glibc, and is ignored elsewhere.
+             * It is a setting of the whole process, and it takes time that
+             * grows with the size of the heap, so it is off (false) by default.
+             */
+            MALLOC_TRIM_AFTER_LOAD,
+
+            /**
+             * The largest formulas that may be written to solve algebraic rules
+             * that have to be solved together and have a coefficient that can
+             * change (such as a parameter), counted as the number of nodes:
+             * every number, symbol and operator. Such rules are solved with
+             * Cramer's rule, whose formulas can grow with the factorial of the
+             * number of rules, and a model whose formulas would be bigger is
+             * refused when it loads. Rules whose coefficients are all plain
+             * numbers are never limited. Bigger formulas take longer to load
+             * and to simulate. 0 means no limit.
+             */
+            ALGEBRAIC_RULE_MAX_FORMULA_SIZE,
+
+            /**
+             * The absolute step of the finite differences of the metabolic
+             * control analysis where the value differentiated by is zero, or
+             * so close to it that the relative step (diffStepSize times the
+             * value) is below 1e-12. It should be small compared to the scale
+             * on which the rates change with that value, and large enough
+             * that the change in the rates is not lost to roundoff. Must be a
+             * positive, finite, normal number, and other values are refused.
+             * A step that is too small for the model is accepted, and can give
+             * a wrong derivative, often zero, without any warning. 1.5e-8 by
+             * default.
+             */
+            METABOLIC_CONTROL_ANALYSIS_NEAR_ZERO_STEP_SIZE,
 
             /**
              * Needs to be the last item in the enum, no mater how many
@@ -602,8 +645,8 @@ namespace rr {
         };
 
         enum ROADRUNNER_DISABLE_WARNINGS_VALUES {
-            ROADRUNNER_DISABLE_WARNINGS_STEADYSTATE = (0x1 << 0),  // => 0x00000001
-            ROADRUNNER_DISABLE_WARNINGS_CONSERVED_MOIETY = (0x1 << 1)   // => 0x00000010
+            ROADRUNNER_DISABLE_WARNINGS_STEADYSTATE = (0x1 << 0),  // => 0b00000001
+            ROADRUNNER_DISABLE_WARNINGS_CONSERVED_MOIETY = (0x1 << 1)   // => 0b00000010
         };
 
 
@@ -645,6 +688,12 @@ namespace rr {
         //static void setValues(const std::vector<Keys> keys, const std::vector<Setting> values);
 
         static Setting getValue(Keys);
+
+        /**
+         * Reset every key to its compiled-in default value. The configuration file
+         * is not read again, now or later.
+         */
+        static void resetToDefaults();
 
         /**
          * Read all of the values stored in a configuration file and set all the keys

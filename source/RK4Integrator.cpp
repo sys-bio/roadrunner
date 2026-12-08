@@ -10,10 +10,12 @@
 
 #include <cassert>
 
-extern "C" {
-#include <clapack/f2c.h>
-#include <clapack/clapack.h>
-}
+#if defined(__has_include)
+#if !__has_include(<rr-libstruct/lsLapack.h>)
+#error "libroadrunner-deps is too old: it must provide rr-libstruct/lsLapack.h (BLAS and LAPACK from OpenBLAS). Update libroadrunner-deps."
+#endif
+#endif
+#include <rr-libstruct/lsLapack.h>
 
 namespace rr
 {
@@ -85,13 +87,16 @@ namespace rr
                 "RK4Integrator::integrate(" << t << ", " << h << ")";
 
         // blas daxpy: y -> y + \alpha x
-        integer n = stateVectorSize;
-        integer inc = 1;
+        ls_int n = stateVectorSize;
+        ls_int inc = 1;
         double alpha = 0;
 
         mModel->setTime(t);
 
         mModel->getStateVector(y);
+
+        workCounters.numSteps++;
+        workCounters.numRhsEvals += 4;
 
         // k1 = f(t_n, y_n)
         mModel->getStateVectorRate(t, y, k1);
@@ -146,7 +151,16 @@ namespace rr
 
     void RK4Integrator::applyEvents(double timeEnd, std::vector<unsigned char> &previousEventStatus)
     {
-        mModel->applyEvents(timeEnd, previousEventStatus.size() == 0 ? NULL : &previousEventStatus[0], y, y);
+        workCounters.numEvents += mModel->applyEvents(timeEnd, previousEventStatus.size() == 0 ? NULL : &previousEventStatus[0], y, y);
+    }
+
+    std::unordered_map<std::string, Setting> RK4Integrator::getStatistics()
+    {
+        return {
+            {"num_steps", Setting(workCounters.numSteps)},
+            {"num_rhs_evals", Setting(workCounters.numRhsEvals)},
+            {"num_events", Setting(workCounters.numEvents)},
+        };
     }
 
     void RK4Integrator::restart(double t0)

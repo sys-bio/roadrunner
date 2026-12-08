@@ -122,8 +122,8 @@ endfunction()
 #   to be added to the swig target.
 macro(add_rr_test_swig_library SWIG_TARGET_NAME SWIG_INTERFACE_FILE)
     # no harm in finding python here
-    find_package(Python COMPONENTS Interpreter Development NumPy REQUIRED)
-    find_package(SWIG 4.0.1 REQUIRED
+    find_package(Python COMPONENTS Interpreter Development REQUIRED)
+    find_package(SWIG 4.5.1 REQUIRED
             COMPONENTS python
             )
     include(UseSWIG)
@@ -131,8 +131,7 @@ macro(add_rr_test_swig_library SWIG_TARGET_NAME SWIG_INTERFACE_FILE)
     set_source_files_properties(${SWIG_INTERFACE_FILE}
             PROPERTIES
             CPLUSPLUS ON
-            -threads
-            -doxygen
+            SWIG_FLAGS "-doxygen"
             )
 
     swig_add_library(${SWIG_TARGET_NAME}
@@ -176,15 +175,26 @@ macro(add_rr_test_swig_library SWIG_TARGET_NAME SWIG_INTERFACE_FILE)
             $<TARGET_PROPERTY:roadrunner,INCLUDE_DIRECTORIES>
             "${RR_DEPENDENCIES_INSTALL_PREFIX}/include/rr-libstruct"
             "${Python_INCLUDE_DIRS}"
-            "${Python_NumPy_INCLUDE_DIRS}"
             $<TARGET_PROPERTY:roadrunner_python,INCLUDE_DIRECTORIES>
             )
+
+    # Like the roadrunner module, the test modules only use the Python stable ABI, so the
+    # installed wheel can load them from any Python from 3.10 on. Match roadrunner/CMakeLists.txt.
+    target_compile_definitions(${SWIG_TARGET_NAME} PRIVATE Py_LIMITED_API=0x030A0000)
+
+    # Poco exports _XOPEN_SOURCE=500 on Linux, which pyconfig.h redefines.
+    if (UNIX AND NOT APPLE)
+        target_compile_options(${SWIG_TARGET_NAME} PRIVATE -U_XOPEN_SOURCE)
+    endif ()
+
     if (NOT APPLE)
+        if (WIN32)
+            # Py_LIMITED_API makes pyconfig.h link python3.lib, so only the search path is needed.
+            target_link_directories(${SWIG_TARGET_NAME} PRIVATE ${Python_LIBRARY_DIRS})
+        endif ()
         target_link_libraries(${SWIG_TARGET_NAME} PUBLIC
                 rr-mockups
                 roadrunner-static
-                Python::Python # remember, includes will just come with linking Python::Python
-                Python::NumPy  # remember, includes will just come with linking Python::NumPy
                 )
     else ()
 
@@ -244,6 +254,8 @@ if (BUILD_PYTHON AND BUILD_TESTS)
             "../wrappers/Python/roadrunner/PyUtils.h"
             "../wrappers/Python/roadrunner/PyUtils.cpp"
             )
+    # It compiles its own copy of PyUtils.cpp, so it is rebuilt whenever the Python module is.
+    add_dependencies(roadrunner_python TestModelFactory)
 endif ()
 
 
@@ -321,10 +333,11 @@ if (BUILD_PYTHON AND BUILD_TESTS)
         # never got flushed to the real stdout ctest is watching.
         add_test(
                 NAME ${TestName}
-                COMMAND Python::Interpreter -m pytest -rPs --capture=tee-sys ${TestSourceFile}
+                COMMAND Python::Interpreter -m pytest -v -rPs --capture=tee-sys ${TestSourceFile}
                 WORKING_DIRECTORY "${RR_PYTHON_TESTING_BUILD_PREFIX}"
         )
-        set_tests_properties(${TestName} PROPERTIES ENVIRONMENT "PYTHONPATH=${PYTHON_PACKAGE_SITE_DIR_BUILD_TREE}:$PYTHONPATH")
+        set_tests_properties(${TestName} PROPERTIES ENVIRONMENT
+                "PYTHONPATH=${PYTHON_PACKAGE_SITE_DIR_BUILD_TREE}:$PYTHONPATH;SBMLTestSuiteStochastic=${SBMLTestSuiteStochastic};RR_STOCH_TEST_RESULTS_DIR=${ThisBinaryDirectory}/stochastic_results")
         set(PyTestTests ${PyTestTests} ${TestName})
     endmacro()
 
@@ -338,7 +351,9 @@ if (BUILD_PYTHON AND BUILD_TESTS)
     add_pytest_to_ctest(python_tests_SteadyStateSolverTests "${RR_PYTHON_TESTING_BUILD_PREFIX}/test_steadyStateSolver.py")
     add_pytest_to_ctest(python_tests_StructuralAnalysisTests "${RR_PYTHON_TESTING_BUILD_PREFIX}/test_structuralAnalysis.py")
     add_pytest_to_ctest(python_tests_RoadRunnerMap "${RR_PYTHON_TESTING_BUILD_PREFIX}/test_roadrunner_map.py")
-    add_pytest_to_ctest(python_tests_AutoPluginTest "${RR_PYTHON_TESTING_BUILD_PREFIX}/test_auto_plugin.py")
+    if (BUILD_RR_PLUGINS)
+        add_pytest_to_ctest(python_tests_AutoPluginTest "${RR_PYTHON_TESTING_BUILD_PREFIX}/test_auto_plugin.py")
+    endif ()
     #add_pytest_to_ctest(python_tests_PickleTests "${RR_PYTHON_TESTING_BUILD_PREFIX}/test_pickle.py")
     add_pytest_to_ctest(python_tests_RRTests "${RR_PYTHON_TESTING_BUILD_PREFIX}/test_rrtests.py")
     add_pytest_to_ctest(python_tests_SettingTests "${RR_PYTHON_TESTING_BUILD_PREFIX}/test_settings.py")

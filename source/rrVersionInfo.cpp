@@ -9,6 +9,9 @@
 // get compiled into this unit. 
 #include "GitInfo.h"
 
+// declared in OpenBLAS's cblas.h, which is not installed
+extern "C" char* openblas_get_corename(void);
+
 
 namespace rr {
 
@@ -97,6 +100,15 @@ std::string getVersionStr(unsigned options)
     {
         result += std::string("Git commit sha: ") + std::string(getGitLastCommit());
     }        
+
+    if (options & VERSIONSTR_OPENBLAS)
+    {
+        if (!result.empty())
+        {
+            result += std::string("; ");
+        }
+        result += std::string("OpenBLAS core: ") + std::string(openblas_get_corename());
+    }
 
     return result;
 }

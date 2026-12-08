@@ -439,7 +439,9 @@ public:
     void saveState() {
         TestModel *testModel = TestModelFactory("SimpleFlux");
         RoadRunner rr(testModel->str());
-        fs::path fname = fs::current_path() / "testSaveState.rr";
+        const ::testing::TestInfo *info = ::testing::UnitTest::GetInstance()->current_test_info();
+        fs::path fname = fs::temp_directory_path() /
+                         (std::string("testSaveState.") + info->test_suite_name() + "." + info->name() + ".rr");
         rr.saveState(fname.string());
         ASSERT_TRUE(fs::exists(fname));
         fs::remove(fname); // clear up written files
@@ -449,7 +451,9 @@ public:
     void loadState() {
         TestModel *testModel = TestModelFactory("SimpleFlux");
         RoadRunner rr(testModel->str());
-        fs::path fname = fs::current_path() / "testSaveState.rr";
+        const ::testing::TestInfo *info = ::testing::UnitTest::GetInstance()->current_test_info();
+        fs::path fname = fs::temp_directory_path() /
+                         (std::string("testSaveState.") + info->test_suite_name() + "." + info->name() + ".rr");
         rr.saveState(fname.string());
         ASSERT_TRUE(fs::exists(fname));
         RoadRunner loaded;
@@ -464,7 +468,9 @@ public:
         TestModel *testModel = TestModelFactory("SimpleFlux");
         RoadRunner rr(testModel->str());
         RoadRunner rr2(rr);
-        fs::path fname = fs::current_path() / "testSaveState.rr";
+        const ::testing::TestInfo *info = ::testing::UnitTest::GetInstance()->current_test_info();
+        fs::path fname = fs::temp_directory_path() /
+                         (std::string("testSaveState.") + info->test_suite_name() + "." + info->name() + ".rr");
         rr2.saveState(fname.string());
         ASSERT_TRUE(fs::exists(fname));
         RoadRunner loaded;
@@ -585,6 +591,83 @@ public:
         std::vector<double> x = rr.getSelectedValues();
         std::vector<double> expected({0.0, 10.0, 1.0});
         ASSERT_EQ(x, expected);
+        delete testModel;
+    }
+
+    void getSelectedReactionRates() {
+        // the reaction rates of every output row are the ones of its state,
+        // also selected twice and between other selections
+        TestModel *testModel = TestModelFactory("SimpleFlux");
+        RoadRunner rr(testModel->str());
+        rr.setSelections({"time", "_J1", "[S1]", "_J0", "[S2]", "_J1"});
+        const ls::DoubleMatrix *result = rr.simulate(0, 10, 11);
+        ASSERT_EQ(result->numRows(), 11);
+        for (int i = 0; i < result->numRows(); ++i) {
+            const double s1 = (*result)(i, 2);
+            const double s2 = (*result)(i, 4);
+            EXPECT_DOUBLE_EQ((*result)(i, 1), 0.01 * s2);
+            EXPECT_DOUBLE_EQ((*result)(i, 3), 0.1 * s1);
+            EXPECT_DOUBLE_EQ((*result)(i, 5), 0.01 * s2);
+        }
+        // the last row is the state of the model at the end
+        std::vector<double> x = rr.getSelectedValues();
+        ASSERT_EQ(x.size(), 6);
+        EXPECT_EQ(x[1], rr.getValue("_J1"));
+        EXPECT_EQ(x[3], rr.getValue("_J0"));
+        EXPECT_EQ(x[5], rr.getValue("_J1"));
+        EXPECT_EQ(x[3], (*result)(10, 3));
+        delete testModel;
+    }
+
+    void getSelectedAmountRates() {
+        // the rates of change of every output row are the ones of its state,
+        // also selected twice, between other selections and as concentrations
+        TestModel *testModel = TestModelFactory("SimpleFlux");
+        RoadRunner rr(testModel->str());
+        rr.setSelections({"time", "S1'", "[S1]", "S2'", "[S2]", "[S1]'", "S1'"});
+        const ls::DoubleMatrix *result = rr.simulate(0, 10, 11);
+        ASSERT_EQ(result->numRows(), 11);
+        for (int i = 0; i < result->numRows(); ++i) {
+            const double s1 = (*result)(i, 2);
+            const double s2 = (*result)(i, 4);
+            const double ds1 = -0.1 * s1 + 0.01 * s2;
+            EXPECT_NEAR((*result)(i, 1), ds1, 1e-12);
+            EXPECT_NEAR((*result)(i, 3), -ds1, 1e-12);
+            EXPECT_NEAR((*result)(i, 5), ds1, 1e-12);
+            EXPECT_NEAR((*result)(i, 6), ds1, 1e-12);
+        }
+        // the last row is the state of the model at the end
+        std::vector<double> x = rr.getSelectedValues();
+        ASSERT_EQ(x.size(), 7);
+        EXPECT_EQ(x[1], rr.getValue("S1'"));
+        EXPECT_EQ(x[3], rr.getValue("S2'"));
+        EXPECT_EQ(x[5], rr.getValue("[S1]'"));
+        EXPECT_EQ(x[6], rr.getValue("S1'"));
+        delete testModel;
+    }
+
+    void getSelectedRateRuleRates() {
+        // the rates of change given by a rate rule, also selected twice and
+        // a parameter without one
+        TestModel *testModel = TestModelFactory("SimpleFlux");
+        RoadRunner rr(testModel->str());
+        rr.setBoundary("S2", true);
+        rr.addRateRule("S2", "(kf/kb)*S1", true);
+        rr.setSelections({"time", "S2'", "[S1]", "kb'", "S2'"});
+        const ls::DoubleMatrix *result = rr.simulate(0, 10, 11);
+        ASSERT_EQ(result->numRows(), 11);
+        for (int i = 0; i < result->numRows(); ++i) {
+            const double s1 = (*result)(i, 2);
+            EXPECT_NEAR((*result)(i, 1), 10.0 * s1, 1e-9);
+            EXPECT_EQ((*result)(i, 3), 0.0);
+            EXPECT_NEAR((*result)(i, 4), 10.0 * s1, 1e-9);
+        }
+        // the last row is the state of the model at the end
+        std::vector<double> x = rr.getSelectedValues();
+        ASSERT_EQ(x.size(), 5);
+        EXPECT_EQ(x[1], rr.getValue("S2'"));
+        EXPECT_EQ(x[3], rr.getValue("kb'"));
+        EXPECT_EQ(x[4], rr.getValue("S2'"));
         delete testModel;
     }
 
@@ -1164,9 +1247,13 @@ public:
     void setBoundary() {
         RoadRunner rr(SimpleFlux().str());
         ASSERT_EQ(0, rr.getBoundarySpeciesIds().size());
+        ASSERT_FALSE(rr.getBoundary("S1"));
         rr.setBoundary("S1", true, true);
         ASSERT_EQ(1, rr.getBoundarySpeciesIds().size());
-
+        ASSERT_TRUE(rr.getBoundary("S1"));
+        rr.setBoundary("S1", false, true);
+        ASSERT_FALSE(rr.getBoundary("S1"));
+        ASSERT_THROW(rr.getBoundary("missing"), std::invalid_argument);
 
     }
 
@@ -1270,20 +1357,12 @@ public:
         delete doc;
     }
 
-    /**
-     * We can set something to constant, but how can
-     * we verify that something *is* constant?
-     *
-     * LS:  The answer is that you can't; it's just a validation thing.  I suppose you could invalidate a model?
-     * Another option is to implement support for algebraic rules, which rely on the 'constant' flags, but
-     * that seems unlikely to happen any time soon.
-     */
-    void DISABLED_setConstant() {
+    void setConstant() {
         RoadRunner rr(SimpleFlux().str());
         rr.setConstant("S1", true, true);
-        auto x = rr.getBoundarySpeciesIds();
-        std::vector<std::string> expected({"S1"});
-        ASSERT_EQ(expected, x);
+        ASSERT_TRUE(rr.getConstant("S1"));
+        rr.setConstant("S1", false, true);
+        ASSERT_FALSE(rr.getConstant("S1"));
     }
 
     void addReactionFromSBML() {
@@ -1331,13 +1410,12 @@ public:
         ASSERT_EQ(2, rr.getGlobalParameterIds().size());
     }
 
-    /**
-     * We cannot "getReversible" with current API
-     * (Also, it doesn't affect the modeling at all.)
-     */
-    void DISABLED_setReversible() {
+    void setReversible() {
         RoadRunner rr(SimpleFlux().str());
         rr.setReversible("_J1", true, true);
+        ASSERT_TRUE(rr.getReversible("_J1"));
+        rr.setReversible("_J1", false, true);
+        ASSERT_FALSE(rr.getReversible("_J1"));
     }
 
     void setKineticLaw() {
@@ -1634,6 +1712,30 @@ public:
         auto x = rr.getSteadyStateValuesNamedArray();
         ls::DoubleMatrix expected({{1, 10}});
         checkMatrixEqual(expected, x);
+    }
+
+    void getSteadyStateValuesWithRates() {
+        // reaction rates and rates of change among the steady state selections
+        SimpleFlux simpleFlux;
+        RoadRunner rr(simpleFlux.str());
+        rr.setSteadyStateSelections(std::vector<std::string>({"_J0", "S1'", "_J1", "[S2]'", "[S2]"}));
+        std::vector<double> x = rr.getSteadyStateValues();
+        ASSERT_EQ(x.size(), 5);
+        EXPECT_EQ(x[0], rr.getValue("_J0"));
+        EXPECT_EQ(x[1], rr.getValue("S1'"));
+        EXPECT_EQ(x[2], rr.getValue("_J1"));
+        EXPECT_EQ(x[3], rr.getValue("[S2]'"));
+        EXPECT_EQ(x[4], rr.getValue("[S2]"));
+        // the net flux is zero at steady state
+        EXPECT_NEAR(x[0], x[2], 1e-6);
+        EXPECT_NEAR(x[1], 0.0, 1e-6);
+        EXPECT_NEAR(x[3], 0.0, 1e-6);
+
+        ls::DoubleMatrix v = rr.getSteadyStateValuesNamedArray();
+        ASSERT_EQ(v.numCols(), 5);
+        for (int i = 0; i < 5; ++i) {
+            EXPECT_NEAR(v(0, i), x[i], 1e-9);
+        }
     }
 
     void regenerateModel() {

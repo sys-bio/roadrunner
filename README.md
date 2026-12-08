@@ -15,7 +15,7 @@
 
 # Summary
 
-libRoadRunner is a C/C++ library that supports simulation of SBML based models. It uses LLVM to generate extremely high performance code and is the fastest SBML-based simulator currently available (ref). Its main purpose is for use as a reusable library that can be hosted by other applications, particularly on large compute clusters for doing parameter optimization where performance is critical. It also has a set of python bindings that allow it to be easily used from python. 
+libRoadRunner is a C/C++ library that supports simulation of SBML based models. It uses LLVM to generate extremely high performance code and is one of the fastest SBML-based simulator currently available. Its main purpose is for use as a reusable library that can be hosted by other applications, particularly on large compute clusters for doing parameter optimization where performance is critical. It also has a set of python bindings that allow it to be easily used from python. 
 
 We provide C/C++, Python and Julia bindings.
 
@@ -40,10 +40,9 @@ Python wheels are available at the above binaries link, and can also be installe
 ### Google Colab
 libroadrunner can be used entirely in a browser using [Google Colab](https://colab.research.google.com/).  Ideally, it will work with the following steps (updated May 2023)
   
-1. run a cell with ```!apt-get install libncurses5```
-2. run a cell with ```!pip install libroadrunner```
-3. (Vert important) Restart the runtime (From the menu: 'Runtime / Restart runtime')
-4. Test by running ```import roadrunner```
+1. run a cell with ```!pip install libroadrunner```
+2. (Vert important) Restart the runtime (From the menu: 'Runtime / Restart runtime')
+3. Test by running ```import roadrunner```
   
 The Python version behind Colab is reasonably stable but can change. This issue to changes in how colab handles packages. we try to keep abreast of changes at colab.
 
@@ -65,8 +64,7 @@ This simple script downloads [BioModels 10](https://www.ebi.ac.uk/biomodels/BIOM
 
 All libRoadRunner binaries are self-contained, and should include all libraries it depends on.  When building libRoadRunner from source, its dependencies may either be downloaded *en masse* from the [libroadrunner-deps](https://github.com/sys-bio/libroadrunner-deps) repository, may be obtained directly from their [respective sources](https://github.com/sys-bio/libroadrunner-deps/tree/release/third_party), or the libraries may be installed directly on your operating system.  Compilation requires a C++17 compiler.
 
-The one exception to the above is that the libRoadRunner binaries depend on the 'ncurses' library on linux.
-
+For more information, see the roadrunner [building from source](https://libroadrunner.readthedocs.io/en/latest/Installation/installation.html#building-roadrunner-from-source) documentation.  See also the [example script](https://github.com/sys-bio/roadrunner/tree/develop/test/cmake_consumers) designed to illustrate using the roadrunner build artifacts in a new project.
 
 # Copyright
 
@@ -80,6 +78,8 @@ E. T. Somogyi <sup>1</sup>, J. K. Medley <sup>3</sup>, M. T. Karlsson <sup>2</su
 
 The current (2021-present) developer is Lucian Smith.
 
+As of July 2026, AI (Claude specifically) has been used as part of roadrunner's development.
+
 ## Contributing
 
 Contributors may submit pull requests at any time, and are asked to follow some general [contribution guidelines](https://github.com/sys-bio/roadrunner/wiki).  Bug requests and feature suggestions are also welcomed on the [issues page](https://github.com/sys-bio/roadrunner/issues).
@@ -87,7 +87,7 @@ Contributors may submit pull requests at any time, and are asked to follow some 
 ## libRoadRunner supports the following features:
 
 * Time Dependent Simulation (with optional conservation law reduction) using CVODE
-* Supports SBML Level 2 to 3 but currently excludes algebraic rules and delay differential equations
+* Supports SBML Level 2 to 3, including linear algebraic rules, but currently excludes nonlinear algebraic rules and delay differential equations
 * Uses latest libSBML distribution
 * Defaults to LLVM code generation on the backend, resulting is very fast simulation times
 * Optional generation of model C code and linking at run-time

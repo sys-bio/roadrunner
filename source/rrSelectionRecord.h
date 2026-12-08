@@ -22,7 +22,7 @@ public:
         /**
         * SelectionType for time.
         */
-        TIME =                              (0x1 << 0),  // => 0x00000001,
+        TIME =                              (0x1 << 0),  // => 0b00000001,
 
         /**
          * SelectionType for concentrations. Species must have either a CONCENTRATION or AMOUNT
@@ -384,7 +384,7 @@ public:
          * If this bit is set, then the reset function evaluates all of the
          * SBML model init conditions (init values and all init assignment rules),
          * and assigns them to the model state variable. This setting brings
-         * the model back the originally loaded state.
+         * the model back to the initial values from which it was created.
          */
         SBML_INITIALIZE =                   STATE_VECTOR   // the STATE_VECTOR options
                                                            // is used here because it is

@@ -12,8 +12,11 @@
 #include "Matrix.h"
 #include "rrLogger.h"
 
+#include <cmath>
 #include <algorithm>
+#include <iomanip>
 #include <iostream>
+#include <sstream>
 #include <utility>
 #include <vector>
 
@@ -845,4 +848,578 @@ TEST_F(MCAMixedRateRuleTests, SubStoichiometryMatrixSmokeTest) {
     ASSERT_NO_THROW(ext = rr.getExtendedStoichiometryMatrix());
     ASSERT_NO_THROW(reactants = rr.getReactantsStoichiometryMatrix(true));
     ASSERT_NO_THROW(products = rr.getProductsStoichiometryMatrix(true));
+}
+
+// ============================================================================
+// Linear chain  X0 -> S1 -> S2 -> ... -> Sn -> X(n+1)  with first-order
+// kinetics v_i = k * (reactant), X0 and X(n+1) boundary species.  The full
+// Jacobian is bidiagonal: d[Si]/dt = k*S(i-1) - k*Si, so J(Si,Si) = -k,
+// J(Si,S(i-1)) = +k, and everything else is zero.
+//
+// getFullJacobian() used to cost O(n^3) model resets on a chain of this
+// shape, because every (reaction, species) elasticity saved and restored the
+// full model state one species at a time.  The chain is long enough that
+// regression is obvious as a hang, without asserting on wall-clock time.
+// ============================================================================
+
+static std::string linearChainSBML(int n, double k) {
+    std::ostringstream sbml;
+    sbml << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+         << "<sbml xmlns=\"http://www.sbml.org/sbml/level3/version1/core\" level=\"3\" version=\"1\">\n"
+         << "<model id=\"linearChain\">\n"
+         << "<listOfCompartments><compartment id=\"c\" size=\"1\" spatialDimensions=\"3\" constant=\"true\"/></listOfCompartments>\n"
+         << "<listOfSpecies>\n";
+    for (int i = 0; i <= n + 1; ++i) {
+        bool boundary = (i == 0 || i == n + 1);
+        sbml << "<species id=\"" << (boundary ? "X" : "S") << i << "\" compartment=\"c\" initialConcentration=\"1\""
+             << " hasOnlySubstanceUnits=\"false\" boundaryCondition=\"" << (boundary ? "true" : "false")
+             << "\" constant=\"false\"/>\n";
+    }
+    sbml << "</listOfSpecies>\n"
+         << "<listOfParameters><parameter id=\"k\" value=\"" << k << "\" constant=\"true\"/></listOfParameters>\n"
+         << "<listOfReactions>\n";
+    for (int i = 1; i <= n + 1; ++i) {
+        std::string reactant = (i == 1) ? "X0" : "S" + std::to_string(i - 1);
+        std::string product = (i == n + 1) ? "X" + std::to_string(n + 1) : "S" + std::to_string(i);
+        sbml << "<reaction id=\"R" << i << "\" reversible=\"false\" fast=\"false\">\n"
+             << "<listOfReactants><speciesReference species=\"" << reactant << "\" stoichiometry=\"1\" constant=\"true\"/></listOfReactants>\n"
+             << "<listOfProducts><speciesReference species=\"" << product << "\" stoichiometry=\"1\" constant=\"true\"/></listOfProducts>\n"
+             << "<kineticLaw><math xmlns=\"http://www.w3.org/1998/Math/MathML\"><apply><times/><ci>k</ci><ci>"
+             << reactant << "</ci></apply></math></kineticLaw>\n"
+             << "</reaction>\n";
+    }
+    sbml << "</listOfReactions>\n</model>\n</sbml>\n";
+    return sbml.str();
+}
+
+TEST_F(MCATests, LinearChainFullJacobian) {
+    const int n = 30;
+    const double k = 0.5;
+    RoadRunner rr(linearChainSBML(n, k));
+
+    std::vector<double> before;
+    for (int i = 1; i <= n; ++i) {
+        before.push_back(rr.getValue("S" + std::to_string(i)));
+    }
+
+    ls::DoubleMatrix jac;
+    ASSERT_NO_THROW(jac = rr.getFullJacobian());
+
+    const std::vector<std::string> &rows = jac.getRowNames();
+    const std::vector<std::string> &cols = jac.getColNames();
+    ASSERT_EQ((int) rows.size(), n);
+    ASSERT_EQ((int) cols.size(), n);
+
+    auto indexOf = [](const std::vector<std::string> &ids, const std::string &id) {
+        return (int) std::distance(ids.begin(), std::find(ids.begin(), ids.end(), id));
+    };
+
+    for (int i = 1; i <= n; ++i) {
+        int row = indexOf(rows, "S" + std::to_string(i));
+        for (int j = 1; j <= n; ++j) {
+            int col = indexOf(cols, "S" + std::to_string(j));
+            double expected = 0.0;
+            if (j == i) {
+                expected = -k;
+            } else if (j == i - 1) {
+                expected = k;
+            }
+            EXPECT_NEAR(jac(row, col), expected, 1e-6) << "at [S" << i << "][S" << j << "]";
+        }
+    }
+
+    // The model state must be left exactly as it was found.
+    for (int i = 1; i <= n; ++i) {
+        EXPECT_NEAR(rr.getValue("S" + std::to_string(i)), before[i - 1], 1e-12) << "S" << i;
+    }
+}
+
+// The elasticity computation temporarily sets the initial volumes to the
+// current volumes.  A compartment whose current volume differs from its
+// initial volume must not have its initial volume (or the initial amounts
+// that depend on it) changed by getFullJacobian().
+TEST_F(MCATests, FullJacobianLeavesInitialVolumesAlone) {
+    RoadRunner rr(linearChainSBML(3, 0.5));
+
+    rr.setValue("c", 2.0);
+    ASSERT_NEAR(rr.getValue("c"), 2.0, 1e-12);
+    ASSERT_NEAR(rr.getValue("init(c)"), 1.0, 1e-12);
+
+    std::vector<std::string> species = {"S1", "S2", "S3"};
+    std::vector<double> initConc, currentConc;
+    for (const std::string &s : species) {
+        initConc.push_back(rr.getValue("init([" + s + "])"));
+        currentConc.push_back(rr.getValue("[" + s + "]"));
+    }
+
+    ASSERT_NO_THROW(rr.getFullJacobian());
+
+    EXPECT_NEAR(rr.getValue("c"), 2.0, 1e-12);
+    EXPECT_NEAR(rr.getValue("init(c)"), 1.0, 1e-12);
+    for (size_t i = 0; i < species.size(); ++i) {
+        EXPECT_NEAR(rr.getValue("init([" + species[i] + "])"), initConc[i], 1e-12) << species[i];
+        EXPECT_NEAR(rr.getValue("[" + species[i] + "]"), currentConc[i], 1e-12) << species[i];
+    }
+
+    ASSERT_NO_THROW(rr.getUnscaledElasticityMatrix());
+    EXPECT_NEAR(rr.getValue("init(c)"), 1.0, 1e-12);
+}
+
+
+// ============================================================================
+// Regression tests for sys-bio/roadrunner#1478: the unscaled elasticity was
+// wrong at a concentration of zero, and wrong in sign in the model below.
+//
+// The finite-difference step is relative to the value differentiated by. When
+// that value was zero or tiny the relative step collapsed and the code fell
+// back to `diffStepSize` (0.02 by default) used as an absolute step. That step
+// has nothing to do with the scale of the model: here it is twice `Km`, so the
+// stencil left the region where the rate law is linear, evaluated the rate at
+// negative concentrations, and getuEE returned -591.1 instead of 1400 at a
+// concentration of zero.
+// ============================================================================
+
+class ElasticityNearZeroTests : public RoadRunnerTest {
+public:
+    ElasticityNearZeroTests() = default;
+
+    static constexpr double Vmax = 14.0;
+    static constexpr double Km = 0.01;
+
+    /**
+     * One reaction `J: S1 -> S2` in a compartment of size 1, with the rate
+     * `c * Vmax/Km * (S1 - S2) / (1 + S1/Km + S2/Km)` and both species at the
+     * concentration `s`, so that `dJ/dS1 = Vmax/Km / (1 + 2 s/Km)`.
+     */
+    static std::string sbml(const std::string &s) {
+        const std::string model = R"SBML(<?xml version="1.0" encoding="UTF-8"?>
+<sbml xmlns="http://www.sbml.org/sbml/level3/version2/core" level="3" version="2">
+ <model id="uec_near_zero">
+  <listOfCompartments><compartment id="c" size="1" constant="true"/></listOfCompartments>
+  <listOfSpecies>
+   <species id="S1" compartment="c" initialConcentration="@S@" hasOnlySubstanceUnits="false" boundaryCondition="false" constant="false"/>
+   <species id="S2" compartment="c" initialConcentration="@S@" hasOnlySubstanceUnits="false" boundaryCondition="false" constant="false"/>
+  </listOfSpecies>
+  <listOfParameters>
+   <parameter id="Vmax" value="14" constant="true"/>
+   <parameter id="Km" value="0.01" constant="true"/>
+  </listOfParameters>
+  <listOfReactions>
+   <reaction id="J" reversible="true">
+    <listOfReactants><speciesReference species="S1" stoichiometry="1" constant="true"/></listOfReactants>
+    <listOfProducts><speciesReference species="S2" stoichiometry="1" constant="true"/></listOfProducts>
+    <kineticLaw><math xmlns="http://www.w3.org/1998/Math/MathML"><apply><divide/>
+     <apply><times/><ci>c</ci><apply><divide/><ci>Vmax</ci><ci>Km</ci></apply><apply><minus/><ci>S1</ci><ci>S2</ci></apply></apply>
+     <apply><plus/><cn>1</cn><apply><divide/><ci>S1</ci><ci>Km</ci></apply><apply><divide/><ci>S2</ci><ci>Km</ci></apply></apply>
+    </apply></math></kineticLaw>
+   </reaction>
+  </listOfReactions>
+ </model>
+</sbml>)SBML";
+
+        std::string filled = model;
+        const std::string placeholder = "@S@";
+        for (size_t pos = filled.find(placeholder); pos != std::string::npos;
+             pos = filled.find(placeholder, pos)) {
+            filled.replace(pos, placeholder.size(), s);
+            pos += s.size();
+        }
+        return filled;
+    }
+
+    /// The analytical dJ/dS1 at S1 = S2 = s.
+    static double exactElasticity(double s) {
+        return Vmax / Km / (1 + 2 * s / Km);
+    }
+
+    void checkElasticity(const std::string &s, double sValue) const {
+        RoadRunner rr(sbml(s));
+        const double expected = exactElasticity(sValue);
+        EXPECT_NEAR(expected, rr.getuEE("J", "S1"), std::fabs(expected) * 1e-6)
+            << "unscaled elasticity at a concentration of " << s;
+    }
+};
+
+TEST_F(ElasticityNearZeroTests, UnscaledElasticityAtZeroConcentration) {
+    checkElasticity("0", 0.0);
+}
+
+TEST_F(ElasticityNearZeroTests, UnscaledElasticityAtTinyConcentration) {
+    checkElasticity("3.3e-14", 3.3e-14);
+}
+
+TEST_F(ElasticityNearZeroTests, UnscaledElasticityAwayFromZeroIsUnchanged) {
+    checkElasticity("1e-8", 1e-8);
+    checkElasticity("1e-4", 1e-4);
+    checkElasticity("1e-2", 1e-2);
+}
+
+TEST_F(ElasticityNearZeroTests, UnscaledElasticityMatrixAtZeroConcentration) {
+    RoadRunner rr(sbml("0"));
+    ls::DoubleMatrix uelast;
+    ASSERT_NO_THROW(uelast = rr.getUnscaledElasticityMatrix());
+
+    const std::vector<std::string> &cols = uelast.getColNames();
+    auto col = std::find(cols.begin(), cols.end(), "S1");
+    ASSERT_NE(col, cols.end()) << "no column for S1 in the unscaled elasticity matrix";
+    const int j = static_cast<int>(std::distance(cols.begin(), col));
+
+    const double expected = exactElasticity(0.0);
+    EXPECT_NEAR(expected, uelast(0, j), std::fabs(expected) * 1e-6);
+}
+
+
+// ----------------------------------------------------------------------------
+// Finite differences of the metabolic control analysis, mostly with the rate
+// `f(x) = 14 x / (Km + x)`, at two points:
+//   x = 0,    Km = 0.01   a zero value, which has no scale of its own
+//   x = 1e-8, Km = 1e-9   a small value in a model of matching scale
+// ----------------------------------------------------------------------------
+
+// `J` depends on the species S, `JP` on the parameter p, and `JR` is sqrt(R).
+static const std::string stepElasticityModel = R"SBML(<?xml version="1.0" encoding="UTF-8"?>
+<sbml xmlns="http://www.sbml.org/sbml/level3/version2/core" level="3" version="2">
+ <model id="step_elasticity">
+  <listOfCompartments><compartment id="c" size="1" constant="true"/></listOfCompartments>
+  <listOfSpecies>
+   <species id="S" compartment="c" initialConcentration="@X@" hasOnlySubstanceUnits="false" boundaryCondition="false" constant="false"/>
+   <species id="R" compartment="c" initialConcentration="@X@" hasOnlySubstanceUnits="false" boundaryCondition="false" constant="false"/>
+   <species id="P" compartment="c" initialConcentration="0" hasOnlySubstanceUnits="false" boundaryCondition="false" constant="false"/>
+  </listOfSpecies>
+  <listOfParameters>
+   <parameter id="p" value="@X@" constant="true"/>
+   <parameter id="Km" value="@KM@" constant="true"/>
+  </listOfParameters>
+  <listOfReactions>
+   <reaction id="J" reversible="false">
+    <listOfReactants><speciesReference species="S" stoichiometry="1" constant="true"/></listOfReactants>
+    <kineticLaw><math xmlns="http://www.w3.org/1998/Math/MathML"><apply><divide/>
+     <apply><times/><cn>14</cn><ci>S</ci></apply>
+     <apply><plus/><ci>Km</ci><ci>S</ci></apply>
+    </apply></math></kineticLaw>
+   </reaction>
+   <reaction id="JP" reversible="false">
+    <listOfProducts><speciesReference species="P" stoichiometry="1" constant="true"/></listOfProducts>
+    <kineticLaw><math xmlns="http://www.w3.org/1998/Math/MathML"><apply><divide/>
+     <apply><times/><cn>14</cn><ci>p</ci></apply>
+     <apply><plus/><ci>Km</ci><ci>p</ci></apply>
+    </apply></math></kineticLaw>
+   </reaction>
+   <reaction id="JR" reversible="false">
+    <listOfReactants><speciesReference species="R" stoichiometry="1" constant="true"/></listOfReactants>
+    <kineticLaw><math xmlns="http://www.w3.org/1998/Math/MathML"><apply><root/><ci>R</ci></apply></math></kineticLaw>
+   </reaction>
+  </listOfReactions>
+ </model>
+</sbml>)SBML";
+
+// `-> X` at 1 + f(p) and `X ->` at X, so the steady state is X = 1 + f(p).
+static const std::string stepControlModel = R"SBML(<?xml version="1.0" encoding="UTF-8"?>
+<sbml xmlns="http://www.sbml.org/sbml/level3/version2/core" level="3" version="2">
+ <model id="step_control">
+  <listOfCompartments><compartment id="c" size="1" constant="true"/></listOfCompartments>
+  <listOfSpecies>
+   <species id="X" compartment="c" initialConcentration="1" hasOnlySubstanceUnits="false" boundaryCondition="false" constant="false"/>
+  </listOfSpecies>
+  <listOfParameters>
+   <parameter id="p" value="@X@" constant="true"/>
+   <parameter id="Km" value="@KM@" constant="true"/>
+  </listOfParameters>
+  <listOfReactions>
+   <reaction id="Jin" reversible="false">
+    <listOfProducts><speciesReference species="X" stoichiometry="1" constant="true"/></listOfProducts>
+    <kineticLaw><math xmlns="http://www.w3.org/1998/Math/MathML"><apply><plus/><cn>1</cn>
+     <apply><divide/><apply><times/><cn>14</cn><ci>p</ci></apply><apply><plus/><ci>Km</ci><ci>p</ci></apply></apply>
+    </apply></math></kineticLaw>
+   </reaction>
+   <reaction id="Jout" reversible="false">
+    <listOfReactants><speciesReference species="X" stoichiometry="1" constant="true"/></listOfReactants>
+    <kineticLaw><math xmlns="http://www.w3.org/1998/Math/MathML"><ci>X</ci></math></kineticLaw>
+   </reaction>
+  </listOfReactions>
+ </model>
+</sbml>)SBML";
+
+// No reactions: A' = 0 and B' = f(A).
+static const std::string stepRateRuleModel = R"SBML(<?xml version="1.0" encoding="UTF-8"?>
+<sbml xmlns="http://www.sbml.org/sbml/level3/version2/core" level="3" version="2">
+ <model id="step_rate_rules">
+  <listOfCompartments><compartment id="c" size="1" constant="true"/></listOfCompartments>
+  <listOfSpecies>
+   <species id="A" compartment="c" initialConcentration="@X@" hasOnlySubstanceUnits="false" boundaryCondition="false" constant="false"/>
+   <species id="B" compartment="c" initialConcentration="0" hasOnlySubstanceUnits="false" boundaryCondition="false" constant="false"/>
+  </listOfSpecies>
+  <listOfParameters>
+   <parameter id="Km" value="@KM@" constant="true"/>
+  </listOfParameters>
+  <listOfRules>
+   <rateRule variable="A"><math xmlns="http://www.w3.org/1998/Math/MathML"><cn>0</cn></math></rateRule>
+   <rateRule variable="B"><math xmlns="http://www.w3.org/1998/Math/MathML"><apply><divide/>
+    <apply><times/><cn>14</cn><ci>A</ci></apply>
+    <apply><plus/><ci>Km</ci><ci>A</ci></apply>
+   </apply></math></rateRule>
+  </listOfRules>
+ </model>
+</sbml>)SBML";
+
+// X' = 1 + f(p) - X by rate rule, so dX/dp(iw) = f'(p) / (iw + 1).
+// The reactions through Y give the model a stoichiometry matrix.
+static const std::string stepFrequencyModel = R"SBML(<?xml version="1.0" encoding="UTF-8"?>
+<sbml xmlns="http://www.sbml.org/sbml/level3/version2/core" level="3" version="2">
+ <model id="step_frequency">
+  <listOfCompartments><compartment id="c" size="1" constant="true"/></listOfCompartments>
+  <listOfSpecies>
+   <species id="X" compartment="c" initialConcentration="1" hasOnlySubstanceUnits="false" boundaryCondition="false" constant="false"/>
+   <species id="Y" compartment="c" initialConcentration="1" hasOnlySubstanceUnits="false" boundaryCondition="false" constant="false"/>
+  </listOfSpecies>
+  <listOfParameters>
+   <parameter id="p" value="@X@" constant="true"/>
+   <parameter id="Km" value="@KM@" constant="true"/>
+  </listOfParameters>
+  <listOfRules>
+   <rateRule variable="X"><math xmlns="http://www.w3.org/1998/Math/MathML"><apply><minus/>
+    <apply><plus/><cn>1</cn>
+     <apply><divide/><apply><times/><cn>14</cn><ci>p</ci></apply><apply><plus/><ci>Km</ci><ci>p</ci></apply></apply>
+    </apply>
+    <ci>X</ci>
+   </apply></math></rateRule>
+  </listOfRules>
+  <listOfReactions>
+   <reaction id="J1" reversible="false">
+    <listOfProducts><speciesReference species="Y" stoichiometry="1" constant="true"/></listOfProducts>
+    <kineticLaw><math xmlns="http://www.w3.org/1998/Math/MathML"><cn>1</cn></math></kineticLaw>
+   </reaction>
+   <reaction id="J2" reversible="false">
+    <listOfReactants><speciesReference species="Y" stoichiometry="1" constant="true"/></listOfReactants>
+    <kineticLaw><math xmlns="http://www.w3.org/1998/Math/MathML"><ci>Y</ci></math></kineticLaw>
+   </reaction>
+  </listOfReactions>
+ </model>
+</sbml>)SBML";
+
+// A rate with a large constant part: J = 1e6/3 + p/0.7.
+static const std::string stepLargeRateModel = R"SBML(<?xml version="1.0" encoding="UTF-8"?>
+<sbml xmlns="http://www.sbml.org/sbml/level3/version2/core" level="3" version="2">
+ <model id="step_large_rate">
+  <listOfCompartments><compartment id="c" size="1" constant="true"/></listOfCompartments>
+  <listOfSpecies>
+   <species id="P" compartment="c" initialConcentration="0" hasOnlySubstanceUnits="false" boundaryCondition="false" constant="false"/>
+  </listOfSpecies>
+  <listOfParameters>
+   <parameter id="offset" value="333333.3333333333" constant="true"/>
+   <parameter id="p" value="0" constant="true"/>
+  </listOfParameters>
+  <listOfReactions>
+   <reaction id="J" reversible="false">
+    <listOfProducts><speciesReference species="P" stoichiometry="1" constant="true"/></listOfProducts>
+    <kineticLaw><math xmlns="http://www.w3.org/1998/Math/MathML"><apply><plus/><ci>offset</ci>
+     <apply><divide/><ci>p</ci><cn>0.7</cn></apply>
+    </apply></math></kineticLaw>
+   </reaction>
+  </listOfReactions>
+ </model>
+</sbml>)SBML";
+
+// `J` depends on the parameter q, which has the rate rule q' = 0.
+static const std::string stepRateRuleParameterModel = R"SBML(<?xml version="1.0" encoding="UTF-8"?>
+<sbml xmlns="http://www.sbml.org/sbml/level3/version2/core" level="3" version="2">
+ <model id="step_rate_rule_parameter">
+  <listOfCompartments><compartment id="c" size="1" constant="true"/></listOfCompartments>
+  <listOfSpecies>
+   <species id="P" compartment="c" initialConcentration="0" hasOnlySubstanceUnits="false" boundaryCondition="false" constant="false"/>
+  </listOfSpecies>
+  <listOfParameters>
+   <parameter id="q" value="@X@" constant="false"/>
+   <parameter id="Km" value="@KM@" constant="true"/>
+  </listOfParameters>
+  <listOfRules>
+   <rateRule variable="q"><math xmlns="http://www.w3.org/1998/Math/MathML"><cn>0</cn></math></rateRule>
+  </listOfRules>
+  <listOfReactions>
+   <reaction id="J" reversible="false">
+    <listOfProducts><speciesReference species="P" stoichiometry="1" constant="true"/></listOfProducts>
+    <kineticLaw><math xmlns="http://www.w3.org/1998/Math/MathML"><apply><divide/>
+     <apply><times/><cn>14</cn><ci>q</ci></apply>
+     <apply><plus/><ci>Km</ci><ci>q</ci></apply>
+    </apply></math></kineticLaw>
+   </reaction>
+  </listOfReactions>
+ </model>
+</sbml>)SBML";
+
+class McaStepSizeTests : public RoadRunnerTest {
+public:
+    McaStepSizeTests() = default;
+
+    static constexpr double zeroKm = 0.01;
+    static constexpr double smallX = 1e-8;
+    static constexpr double smallKm = 1e-9;
+
+    // f'(x) at the two points
+    static constexpr double zeroSlope = 14.0 / zeroKm;
+    static constexpr double smallSlope = 14.0 * smallKm / ((smallKm + smallX) * (smallKm + smallX));
+
+    static std::string fill(std::string model, double x, double Km) {
+        const std::pair<std::string, double> values[] = {{"@X@", x}, {"@KM@", Km}};
+        for (const auto &value : values) {
+            std::ostringstream number;
+            number << std::setprecision(17) << value.second;
+            for (size_t pos = model.find(value.first); pos != std::string::npos; pos = model.find(value.first)) {
+                model.replace(pos, value.first.size(), number.str());
+            }
+        }
+        return model;
+    }
+
+    static double cell(const ls::DoubleMatrix &matrix, const std::string &row, const std::string &col) {
+        const std::vector<std::string> &rows = matrix.getRowNames();
+        const std::vector<std::string> &cols = matrix.getColNames();
+        auto r = std::find(rows.begin(), rows.end(), row);
+        auto c = std::find(cols.begin(), cols.end(), col);
+        if (r == rows.end() || c == cols.end()) {
+            ADD_FAILURE() << "no cell [" << row << "][" << col << "] in the matrix";
+            return std::nan("");
+        }
+        return matrix(std::distance(rows.begin(), r), std::distance(cols.begin(), c));
+    }
+};
+
+TEST_F(McaStepSizeTests, SpeciesElasticityAtSmallScale) {
+    RoadRunner rr(fill(stepElasticityModel, smallX, smallKm));
+    EXPECT_NEAR(smallSlope, rr.getuEE("J", "S"), smallSlope * 1e-5);
+    EXPECT_NEAR(smallSlope, cell(rr.getUnscaledElasticityMatrix(), "J", "S"), smallSlope * 1e-5);
+}
+
+TEST_F(McaStepSizeTests, SqrtRateElasticityAtSmallConcentration) {
+    RoadRunner rr(fill(stepElasticityModel, smallX, smallKm));
+    const double expected = 0.5 / std::sqrt(smallX);
+    EXPECT_NEAR(expected, rr.getuEE("JR", "R"), expected * 1e-6);
+}
+
+TEST_F(McaStepSizeTests, ParameterElasticityAtZero) {
+    RoadRunner rr(fill(stepElasticityModel, 0.0, zeroKm));
+    EXPECT_NEAR(zeroSlope, rr.getuEE("JP", "p"), zeroSlope * 1e-5);
+    EXPECT_NEAR(zeroSlope, rr.getUnscaledParameterElasticity("JP", "p"), zeroSlope * 1e-5);
+}
+
+TEST_F(McaStepSizeTests, ParameterElasticityAtSmallScale) {
+    RoadRunner rr(fill(stepElasticityModel, smallX, smallKm));
+    EXPECT_NEAR(smallSlope, rr.getuEE("JP", "p"), smallSlope * 1e-5);
+    EXPECT_NEAR(smallSlope, rr.getUnscaledParameterElasticity("JP", "p"), smallSlope * 1e-5);
+}
+
+TEST_F(McaStepSizeTests, ConcentrationControlAtZero) {
+    RoadRunner rr(fill(stepControlModel, 0.0, zeroKm));
+    EXPECT_NEAR(zeroSlope, rr.getuCC("X", "p"), zeroSlope * 1e-4);
+}
+
+TEST_F(McaStepSizeTests, ConcentrationControlAtSmallScale) {
+    RoadRunner rr(fill(stepControlModel, smallX, smallKm));
+    EXPECT_NEAR(smallSlope, rr.getuCC("X", "p"), smallSlope * 1e-4);
+}
+
+TEST_F(McaStepSizeTests, RateRuleJacobianAtZero) {
+    RoadRunner rr(fill(stepRateRuleModel, 0.0, zeroKm));
+    EXPECT_NEAR(zeroSlope, cell(rr.getFullJacobian(), "B", "A"), zeroSlope * 1e-5);
+}
+
+TEST_F(McaStepSizeTests, RateRuleJacobianAtSmallScale) {
+    RoadRunner rr(fill(stepRateRuleModel, smallX, smallKm));
+    EXPECT_NEAR(smallSlope, cell(rr.getFullJacobian(), "B", "A"), smallSlope * 1e-5);
+}
+
+TEST_F(McaStepSizeTests, FrequencyResponseAtZero) {
+    RoadRunner rr(fill(stepFrequencyModel, 0.0, zeroKm));
+    // the first frequency is w = 1, where the gain is f'(p) / sqrt(2)
+    ls::Matrix<double> response = rr.getFrequencyResponse(1.0, 1, 2, "p", "X", false, false);
+    const double expected = zeroSlope / std::sqrt(2.0);
+    EXPECT_NEAR(expected, response(0, 1), expected * 1e-5);
+}
+
+TEST_F(McaStepSizeTests, FrequencyResponseAtSmallScale) {
+    RoadRunner rr(fill(stepFrequencyModel, smallX, smallKm));
+    ls::Matrix<double> response = rr.getFrequencyResponse(1.0, 1, 2, "p", "X", false, false);
+    const double expected = smallSlope / std::sqrt(2.0);
+    EXPECT_NEAR(expected, response(0, 1), expected * 1e-5);
+}
+
+// Sets the near-zero step for the lifetime of the object.
+struct ScopedNearZeroStep {
+    const double previous = Config::getDouble(Config::METABOLIC_CONTROL_ANALYSIS_NEAR_ZERO_STEP_SIZE);
+
+    explicit ScopedNearZeroStep(double step) {
+        Config::setValue(Config::METABOLIC_CONTROL_ANALYSIS_NEAR_ZERO_STEP_SIZE, step);
+    }
+
+    ~ScopedNearZeroStep() {
+        Config::setValue(Config::METABOLIC_CONTROL_ANALYSIS_NEAR_ZERO_STEP_SIZE, previous);
+    }
+};
+
+// Km is below the default near-zero step, so a smaller one is needed.
+TEST_F(McaStepSizeTests, SpeciesElasticityAtZeroWithSmallKm) {
+    ScopedNearZeroStep step(1e-12);
+    RoadRunner rr(fill(stepElasticityModel, 0.0, smallKm));
+    const double expected = 14.0 / smallKm;
+    EXPECT_NEAR(expected, rr.getuEE("J", "S"), expected * 1e-5);
+}
+
+// The default near-zero step changes this rate too little to resolve it well.
+TEST_F(McaStepSizeTests, ParameterElasticityAtZeroWithLargeRate) {
+    ScopedNearZeroStep step(1e-5);
+    RoadRunner rr(stepLargeRateModel);
+    const double expected = 1.0 / 0.7;
+    EXPECT_NEAR(expected, rr.getuEE("J", "p"), expected * 1e-5);
+}
+
+TEST_F(McaStepSizeTests, RateRuleParameterElasticityAtZero) {
+    RoadRunner rr(fill(stepRateRuleParameterModel, 0.0, zeroKm));
+    EXPECT_NEAR(zeroSlope, rr.getuEE("J", "q"), zeroSlope * 1e-5);
+    EXPECT_NEAR(zeroSlope, rr.getUnscaledParameterElasticity("J", "q"), zeroSlope * 1e-5);
+}
+
+TEST_F(McaStepSizeTests, RateRuleParameterElasticityAtSmallScale) {
+    RoadRunner rr(fill(stepRateRuleParameterModel, smallX, smallKm));
+    EXPECT_NEAR(smallSlope, rr.getuEE("J", "q"), smallSlope * 1e-5);
+    EXPECT_NEAR(smallSlope, rr.getUnscaledParameterElasticity("J", "q"), smallSlope * 1e-5);
+}
+
+// getCC computes several steady states, each of which checks the model for
+// conserved moieties.
+class McaMoietyCheckTests : public RoadRunnerTest {
+};
+
+// Regenerating the model restores the default selections, so a custom selection
+// list that survives shows the model was not regenerated.
+TEST_F(McaMoietyCheckTests, NoRegenerationWithoutConservedMoieties) {
+    OpenLinearFlux openLinearFlux;
+    RoadRunner rr(openLinearFlux.str());
+    rr.setSelections(std::vector<std::string>{"time"});
+
+    rr.steadyState();
+    // S1 = kin / kf
+    EXPECT_NEAR(1.0, rr.getCC("S1", "kin"), 1e-4);
+    EXPECT_NEAR(-1.0, rr.getCC("S1", "kf"), 1e-4);
+    rr.setConservedMoietyAnalysis(false);
+
+    EXPECT_EQ(1u, rr.getSelections().size());
+    EXPECT_FALSE(rr.getConservedMoietyAnalysis());
+}
+
+// S1 + S2 is conserved, so S1 = kb * T / (kf + kb) and S2 = kf * T / (kf + kb).
+TEST_F(McaMoietyCheckTests, ControlCoefficientsWithConservedMoiety) {
+    SimpleFlux simpleFlux;
+    const double s1Expected = -0.1 / 0.11;
+    const double s2Expected = 0.01 / 0.11;
+
+    for (bool preset: {false, true}) {
+        SCOPED_TRACE(preset ? "conserved moiety analysis preset" : "automatic moiety analysis");
+        RoadRunner rr(simpleFlux.str());
+        rr.setConservedMoietyAnalysis(preset);
+        rr.steadyState();
+
+        EXPECT_NEAR(s1Expected, rr.getCC("S1", "kf"), 1e-4);
+        EXPECT_NEAR(s2Expected, rr.getCC("S2", "kf"), 1e-4);
+        EXPECT_EQ(preset, rr.getConservedMoietyAnalysis());
+    }
 }

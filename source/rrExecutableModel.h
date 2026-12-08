@@ -18,6 +18,7 @@
 
 #include "rrOSSpecifics.h"
 #include "rrException.h"
+#include "rrSparsityPattern.h"
 #include "sbml/SBMLDocument.h"
 
 #include <stdint.h>
@@ -54,7 +55,7 @@ namespace rr {
     class EventListener {
     public:
         enum Result {
-            HALT_SIMULATION = (0x1 << 0),  // => 0x00000001
+            HALT_SIMULATION = (0x1 << 0),  // => 0b00000001
         };
         virtual uint onTrigger(ExecutableModel *model, size_t eventIndex, const std::string &eventId) = 0;
 
@@ -467,7 +468,7 @@ namespace rr {
             const double* values, bool strict) = 0;
 
         /**
-        * Set the initial value of the global parameter.
+        * Set the model's copy of the initial values of the global parameters.
         *
         * Takes the same indices as the other global parameter methods.
         */
@@ -692,7 +693,7 @@ namespace rr {
         virtual int setMultiSpeciesReferenceValue(int index, double value) = 0;
 
         /**
-         * Set the initial value of a MultiSpeciesReference-typed named
+         * Set the model's copy of the initial value of a MultiSpeciesReference-typed named
          * stoichiometry with the given index.
          */
         virtual int setInitMultiSpeciesReferenceValue(int index, double value) = 0;
@@ -836,6 +837,41 @@ namespace rr {
          */
         virtual void getStateVectorRate(double time, const double *y, double *dydt = 0) = 0;
 
+        /**
+         * @brief The sparsity pattern of the Jacobian of the state vector rate, states x
+         * states in compressed sparse column format, with the full diagonal; nullptr if the
+         * model has none (see getStateVectorJacobianUnavailableReason).
+         */
+        virtual const CscPattern *getStateVectorJacobianPattern() const { return nullptr; }
+
+        /**
+         * @brief Why the model has no sparsity pattern of its Jacobian; empty if it has one.
+         */
+        virtual std::string getStateVectorJacobianUnavailableReason() const {
+            return "this model type has no sparsity pattern of its Jacobian";
+        }
+
+        /**
+         * @brief The number of colors of the columns of the Jacobian: columns of the same
+         * color are differenced together. 0 if the model has no sparsity pattern.
+         */
+        virtual int getStateVectorJacobianNumColors() const { return 0; }
+
+        /**
+         * @brief The Jacobian of the state vector rate by forward differences, using the
+         * coloring of its columns.
+         * @details The model is evaluated at the state @param y and once per color, with the
+         * state of every column j of the color increased by @param increments[j]. Each entry
+         * is the same forward difference that a dense difference quotient with these increments
+         * computes, since the other columns of the color do not change its row. The values
+         * are written to @param values in the order of getStateVectorJacobianPattern. Throws
+         * if the model has no sparsity pattern.
+         */
+        virtual void getStateVectorJacobianDQ(double time, const double *y, const double *increments,
+                                              double *values) {
+            throw std::runtime_error(getStateVectorJacobianUnavailableReason());
+        }
+
         virtual void testConstraints() = 0;
 
         virtual std::string getInfo() = 0;
@@ -892,18 +928,51 @@ namespace rr {
          */
         virtual void getEventRoots(double time, const double *y, double *gdot) = 0;
 
+        /**
+         * The index of the branch that each piecewise function of the model takes.  The integrator compares
+         * them before and after a root of a boolean leaf to find out whether the rates changed there.
+         *
+         * @param[out] gdot the indices, this is of length getNumPiecewiseTriggers().
+         */
         virtual void getPiecewiseTriggerRoots(double time, const double* y, double* gdot) = 0;
+
+        /**
+         * Roots for the relational leaves of event triggers that have more than one, and of the conditions of
+         * piecewise functions, so that a trigger or a condition that is true only within one step of the
+         * integrator is found.  Models without them have none.
+         *
+         * @param[out] gdot result roots, this is of length getNumBooleanLeaves().
+         */
+        virtual void getBooleanLeafRoots(double time, const double* y, double* gdot) {}
 
         virtual double getNextPendingEventTime(bool pop) = 0;
 
         virtual int getPendingEventSize() = 0;
 
+        /**
+         * Would applyEvents, called with the same time and previous event status, assign at least
+         * one event?  An event assignment is due when an event that is queued is ripe at the given
+         * time, or when an event that triggered since the previous status has no delay.  An event
+         * that is only triggered, and has a delay, is not due.  The model is not changed, and its
+         * state must be the state at the given time.
+         *
+         * @param time: model time to evaluate the events at.
+         * @param previousEventStatus: array of previous event triggered states.
+         */
+        virtual bool eventAssignmentDue(double time, const unsigned char *previousEventStatus) = 0;
+
         virtual void resetEvents() = 0;
 
         /**
-         * We do root-finding for 'piecewise triggers': those times in a piecewise function that transition from one condition to the next.
+         * The number of piecewise functions that have a comparison in a condition, whose branches are compared
+         * (see getPiecewiseTriggerRoots).  The comparisons are roots (see getBooleanLeafRoots).
          */
         virtual int getNumPiecewiseTriggers() = 0;
+
+        /**
+         * We also do root-finding for the relational leaves of event triggers and piecewise conditions (see getBooleanLeafRoots).
+         */
+        virtual int getNumBooleanLeaves() { return 0; }
 
 
 
@@ -957,8 +1026,8 @@ namespace rr {
                                                     const double *reactionRates) = 0;
 
         /**
-         * reset the model accordign to a bitfield specified by the
-         * SelectionRecord::SelectionType values.
+         * reset the model according to a bitfield specified by the
+         * SelectionRecord::SelectionType values.  Will use the model's copy of the initial values unless SelectionRecord::SBML_INITIALIZE or SelectionRecord::ALL are used, in which case the elements will be reset using the original suite of initial values from when the model was created, and overwrite any model-only initializations.
          */
         virtual void reset(int options) = 0;
 
@@ -998,12 +1067,12 @@ namespace rr {
              * should not have to re-calculate the reaction rate std::vector
              * as it was calculated in the previous integration step.
              */
-            INTEGRATION = (0x1 << 0),  // => 0x00000001
+            INTEGRATION = (0x1 << 0),  // => 0b00000001
 
             /**
              * optimize not-recalculating the reaction rates during selection.
              */
-            OPTIMIZE_REACTION_RATE_SELECTION = (0x1 << 1),  // => 0x00000010
+            OPTIMIZE_REACTION_RATE_SELECTION = (0x1 << 1),  // => 0b00000010
         };
 
         /**

@@ -22,7 +22,9 @@ public:
     path modelEditingTestOutputDir;
 
     ModelEditingTests() {
-        modelEditingTestOutputDir = rrTestDir_ / "modelEditingTestOutputDir";
+        const TestInfo *info = UnitTest::GetInstance()->current_test_info();
+        modelEditingTestOutputDir = fs::temp_directory_path() / "roadrunner-tests" / "ModelEditing"
+                                    / (string(info->test_suite_name()) + "." + info->name());
     }
 
     ~ModelEditingTests() override {
@@ -38,9 +40,9 @@ public:
     bool RunTestWithEdit(const string &version, int caseNumber, void(*edit)(RoadRunner *, libsbml::SBMLDocument *),
                          std::string editName);
 
-    static void readdAllReactions(RoadRunner *rri, libsbml::SBMLDocument *doc);
+    static void readdAllReactions(RoadRunner *rri, libsbml::SBMLDocument *doc, bool forceRegenerate = true);
 
-    static void readdAllSpecies(RoadRunner *rri, libsbml::SBMLDocument *doc);
+    static void readdAllSpecies(RoadRunner *rri, libsbml::SBMLDocument *doc, bool forceRegenerate = true);
 
     static void readdAllEvents(RoadRunner *rri, libsbml::SBMLDocument *doc);
 
@@ -400,7 +402,7 @@ bool ModelEditingTests::RunTestWithEdit(const string &version, int caseNumber,
     return result;
 }
 
-void ModelEditingTests::readdAllReactions(RoadRunner *rri, libsbml::SBMLDocument *doc) {
+void ModelEditingTests::readdAllReactions(RoadRunner *rri, libsbml::SBMLDocument *doc, bool forceRegenerate) {
     libsbml::ListOfReactions *reactionsToAdd = doc->getModel()->getListOfReactions();
     std::vector<std::string> currReactionIds = rri->getReactionIds();
     for (int i = 0; i < reactionsToAdd->size(); i++) {
@@ -408,13 +410,13 @@ void ModelEditingTests::readdAllReactions(RoadRunner *rri, libsbml::SBMLDocument
         if (std::find(currReactionIds.begin(), currReactionIds.end(), next->getId()) ==
             currReactionIds.end()) {
             char *nextSBML = next->toSBML();
-            rri->addReaction(nextSBML);
+            rri->addReaction(nextSBML, forceRegenerate);
             free(nextSBML);
         }
     }
 }
 
-void ModelEditingTests::readdAllSpecies(RoadRunner *rri, libsbml::SBMLDocument *doc) {
+void ModelEditingTests::readdAllSpecies(RoadRunner *rri, libsbml::SBMLDocument *doc, bool forceRegenerate) {
     libsbml::ListOfSpecies *speciesToAdd = doc->getModel()->getListOfSpecies();
     std::vector<std::string> currSpeciesIds = rri->getBoundarySpeciesIds();
 
@@ -427,7 +429,7 @@ void ModelEditingTests::readdAllSpecies(RoadRunner *rri, libsbml::SBMLDocument *
         if (std::find(currSpeciesIds.begin(), currSpeciesIds.end(), next->getId()) == currSpeciesIds.end()) {
             rri->addSpeciesAmount(next->getId(), next->getCompartment(), next->getInitialAmount(),
                                   next->getHasOnlySubstanceUnits(), next->getBoundaryCondition(),
-                                  next->getSubstanceUnits());
+                                  next->getSubstanceUnits(), forceRegenerate);
         }
     }
 }
@@ -481,9 +483,11 @@ void ModelEditingTests::removeAndReaddAllSpecies(RoadRunner *rri, libsbml::SBMLD
 void ModelEditingTests::removeAndReaddAllReactions(RoadRunner *rri, libsbml::SBMLDocument *doc) {
     std::vector<std::string> reactionIds = rri->getReactionIds();
     for (std::string rid : reactionIds) {
-        rri->removeReaction(rid);
+        rri->removeReaction(rid, false, false);
     }
-    readdAllReactions(rri, doc);
+    rri->regenerateModel();
+    readdAllReactions(rri, doc, false);
+    rri->regenerateModel();
 }
 
 void ModelEditingTests::removeAndReaddAllCompartments(RoadRunner *rri, libsbml::SBMLDocument *doc) {
@@ -495,10 +499,12 @@ void ModelEditingTests::removeAndReaddAllCompartments(RoadRunner *rri, libsbml::
     libsbml::ListOfCompartments *compartmentsToAdd = doc->getModel()->getListOfCompartments();
     for (int i = 0; i < compartmentsToAdd->size(); i++) {
         libsbml::Compartment *next = compartmentsToAdd->get(i);
-        rri->addCompartment(next->getId(), next->getVolume(), true);
+        rri->addCompartment(next->getId(), next->getVolume(), false);
     }
-    readdAllSpecies(rri, doc);
-    readdAllReactions(rri, doc);
+    rri->regenerateModel();
+    readdAllSpecies(rri, doc, false);
+    readdAllReactions(rri, doc, false);
+    rri->regenerateModel();
     readdAllEvents(rri, doc);
 }
 
@@ -618,6 +624,94 @@ TEST_F(ModelEditingTests, SET_INIT_VALUE_PARAMETER_ONLY_INITIAL_ASSIGNMENT) {
     EXPECT_EQ(rr.getValue("init(x)"), 5.0);
 }
 
+
+/**
+ * The initial values set with setValue("init(x)") are the new origin of the model, with or without
+ * an initial assignment for x, and they are the values of reset(SelectionRecord::ALL)
+ * (sys-bio/roadrunner#1385).  The model is regenerated once by each call.
+ *
+ * model init_assign
+ *   compartment C = 1
+ *   species A in C = 10
+ *   kb = 1
+ *   k = 2*kb
+ *   J: A -> ; k*A
+ * end
+ */
+static const std::string InitAssignSBML = R"(<?xml version="1.0" encoding="UTF-8"?>
+<sbml xmlns="http://www.sbml.org/sbml/level3/version2/core" level="3" version="2">
+  <model metaid="init_assign" id="init_assign">
+    <listOfCompartments>
+      <compartment id="C" spatialDimensions="3" size="1" constant="true"/>
+    </listOfCompartments>
+    <listOfSpecies>
+      <species id="A" compartment="C" initialConcentration="10" hasOnlySubstanceUnits="false" boundaryCondition="false" constant="false"/>
+    </listOfSpecies>
+    <listOfParameters>
+      <parameter id="kb" value="1" constant="true"/>
+      <parameter id="k" constant="true"/>
+    </listOfParameters>
+    <listOfInitialAssignments>
+      <initialAssignment symbol="k">
+        <math xmlns="http://www.w3.org/1998/Math/MathML">
+          <apply>
+            <times/>
+            <cn type="integer"> 2 </cn>
+            <ci> kb </ci>
+          </apply>
+        </math>
+      </initialAssignment>
+    </listOfInitialAssignments>
+    <listOfReactions>
+      <reaction id="J" reversible="true">
+        <listOfReactants>
+          <speciesReference species="A" stoichiometry="1" constant="true"/>
+        </listOfReactants>
+        <kineticLaw>
+          <math xmlns="http://www.w3.org/1998/Math/MathML">
+            <apply>
+              <times/>
+              <ci> k </ci>
+              <ci> A </ci>
+            </apply>
+          </math>
+        </kineticLaw>
+      </reaction>
+    </listOfReactions>
+  </model>
+</sbml>)";
+TEST_F(ModelEditingTests, SET_INIT_VALUE_IS_THE_ORIGIN_WITH_AND_WITHOUT_AN_INITIAL_ASSIGNMENT) {
+    RoadRunner rr(InitAssignSBML);
+    ASSERT_EQ(2.0, rr.getValue("k"));
+
+    // kb has no initial assignment, k = 2*kb depends on it
+    rr.setValue("init(kb)", 3.0);
+    EXPECT_EQ(3.0, rr.getValue("init(kb)"));
+    EXPECT_EQ(6.0, rr.getValue("init(k)"));
+
+    // k is the target of an initial assignment, which is removed
+    rr.setValue("init(k)", 5.0);
+    EXPECT_EQ(5.0, rr.getValue("init(k)"));
+    EXPECT_EQ(5.0, rr.getValue("k"));
+
+    rr.reset(SelectionRecord::ALL);
+    EXPECT_EQ(3.0, rr.getValue("init(kb)"));
+    EXPECT_EQ(3.0, rr.getValue("kb"));
+    EXPECT_EQ(5.0, rr.getValue("init(k)"));
+    EXPECT_EQ(5.0, rr.getValue("k"));
+
+    // k no longer has an initial assignment
+    rr.setValue("init(k)", 7.0);
+    rr.reset(SelectionRecord::ALL);
+    EXPECT_EQ(7.0, rr.getValue("init(k)"));
+    EXPECT_EQ(7.0, rr.getValue("k"));
+
+    // A decays with the new rate constant: A(1) = 10 exp(-7), up to the default tolerances
+    rr.setSelections(std::vector<std::string>{"time", "A"});
+    const ls::DoubleMatrix result = *rr.simulate(0, 1, 2);
+    ASSERT_EQ(2u, result.numRows());
+    EXPECT_NEAR(10 * std::exp(-7.0), result(1, 1), 1e-5);
+}
 
 TEST_F(ModelEditingTests, GET_CURRENT_SBML_NO_INITIAL_ASSIGNMENTS) {
     RoadRunner rri;
@@ -1686,3 +1780,176 @@ TEST_F(ModelEditingTests, GET_SET_MODELID2) {
     EXPECT_STREQ(rri.getSBML().c_str(), "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<sbml xmlns=\"http://www.sbml.org/sbml/level3/version2/core\" level=\"3\" version=\"2\">\n  <model id=\"test\"/>\n</sbml>\n");
 }
 
+
+TEST_F(ModelEditingTests, GET_CONSTANT) {
+    RoadRunner rri;
+    rri.addCompartment("compartment", 1.0, false);
+    rri.addParameter("k1", 0.5, false);
+    rri.addSpeciesConcentration("S1", "compartment", 1.0, false, false);
+
+    for (const char *id : {"compartment", "k1", "S1"}) {
+        rri.setConstant(id, true);
+        EXPECT_TRUE(rri.getConstant(id)) << id;
+        rri.setConstant(id, false);
+        EXPECT_FALSE(rri.getConstant(id)) << id;
+    }
+    EXPECT_THROW(rri.getConstant("missing"), std::invalid_argument);
+}
+
+static const std::string SpeciesReferenceSBML = R"(<?xml version="1.0" encoding="UTF-8"?>
+<sbml xmlns="http://www.sbml.org/sbml/level3/version2/core" level="3" version="2">
+  <model id="species_references">
+    <listOfCompartments>
+      <compartment id="C" spatialDimensions="3" size="1" constant="true"/>
+    </listOfCompartments>
+    <listOfSpecies>
+      <species id="A" compartment="C" initialConcentration="1" hasOnlySubstanceUnits="false" boundaryCondition="false" constant="false"/>
+      <species id="B" compartment="C" initialConcentration="0" hasOnlySubstanceUnits="false" boundaryCondition="false" constant="false"/>
+    </listOfSpecies>
+    <listOfParameters>
+      <parameter id="k" value="1" constant="true"/>
+    </listOfParameters>
+    <listOfReactions>
+      <reaction id="J" reversible="false">
+        <listOfReactants>
+          <speciesReference id="sr_constant" species="A" stoichiometry="2" constant="true"/>
+        </listOfReactants>
+        <listOfProducts>
+          <speciesReference id="sr_variable" species="B" stoichiometry="1" constant="false"/>
+        </listOfProducts>
+        <kineticLaw>
+          <math xmlns="http://www.w3.org/1998/Math/MathML">
+            <apply>
+              <times/>
+              <ci> k </ci>
+              <ci> A </ci>
+            </apply>
+          </math>
+        </kineticLaw>
+      </reaction>
+    </listOfReactions>
+  </model>
+</sbml>)";
+
+TEST_F(ModelEditingTests, GET_CONSTANT_OF_SPECIES_REFERENCES) {
+    RoadRunner rri(SpeciesReferenceSBML);
+
+    EXPECT_TRUE(rri.getConstant("sr_constant"));
+    EXPECT_FALSE(rri.getConstant("sr_variable"));
+    // the other kinds of element are still found by their IDs
+    EXPECT_TRUE(rri.getConstant("C"));
+    EXPECT_TRUE(rri.getConstant("k"));
+    EXPECT_FALSE(rri.getConstant("A"));
+    // a reaction has an ID but no constant attribute
+    EXPECT_THROW(rri.getConstant("J"), std::invalid_argument);
+}
+
+TEST_F(ModelEditingTests, SET_CONSTANT_OF_SPECIES_REFERENCES) {
+    RoadRunner rri(SpeciesReferenceSBML);
+
+    for (const char *id : {"sr_constant", "sr_variable"}) {
+        rri.setConstant(id, false);
+        EXPECT_FALSE(rri.getConstant(id)) << id;
+        rri.setConstant(id, true);
+        EXPECT_TRUE(rri.getConstant(id)) << id;
+    }
+    EXPECT_THROW(rri.setConstant("J", true), std::invalid_argument);
+    EXPECT_THROW(rri.setConstant("missing", true), std::invalid_argument);
+}
+
+TEST_F(ModelEditingTests, LOADING_SBML_WITHOUT_A_MODEL_CREATES_AN_EMPTY_MODEL) {
+    // the model is optional from L3V2, so libSBML reads this without errors
+    const std::string noModel = R"(<?xml version="1.0" encoding="UTF-8"?>
+<sbml xmlns="http://www.sbml.org/sbml/level3/version2/core" level="3" version="2">
+</sbml>)";
+
+    RoadRunner rri;
+    EXPECT_NO_THROW(rri.load(noModel));
+    EXPECT_EQ(0, rri.getNumberOfFloatingSpecies());
+    EXPECT_NO_THROW(rri.addParameter("k1", 0.5, false));
+    EXPECT_TRUE(rri.getSBML().find("<parameter id=\"k1\"") != std::string::npos);
+
+    EXPECT_NO_THROW(RoadRunner other(noModel));
+}
+
+TEST_F(ModelEditingTests, LOADING_SBML_WITH_READ_ERRORS_AND_NO_MODEL_THROWS) {
+    RoadRunner rri;
+    rri.addCompartment("compartment", 1.0, false);
+
+    // libSBML reports the missing model as an error before L3V2
+    const std::string noModelL3V1 = R"(<?xml version="1.0" encoding="UTF-8"?>
+<sbml xmlns="http://www.sbml.org/sbml/level3/version1/core" level="3" version="1">
+</sbml>)";
+    // the XML ends in the middle of the model element
+    const std::string truncated = R"(<?xml version="1.0" encoding="UTF-8"?>
+<sbml xmlns="http://www.sbml.org/sbml/level3/version2/core" level="3" version="2">
+  <model id="truncated")";
+
+    for (const std::string &sbml : {noModelL3V1, truncated}) {
+        EXPECT_THROW(rri.load(sbml), std::runtime_error);
+        EXPECT_THROW(RoadRunner other(sbml), std::runtime_error);
+    }
+
+    // the document that was already there is kept, so the editing methods still work
+    EXPECT_NO_THROW(rri.addParameter("k1", 0.5, false));
+}
+
+TEST_F(ModelEditingTests, GET_BOUNDARY) {
+    RoadRunner rri;
+    rri.addCompartment("compartment", 1.0, false);
+    rri.addSpeciesConcentration("S1", "compartment", 1.0, false, false);
+
+    EXPECT_FALSE(rri.getBoundary("S1"));
+    rri.setBoundary("S1", true);
+    EXPECT_TRUE(rri.getBoundary("S1"));
+    rri.setBoundary("S1", false);
+    EXPECT_FALSE(rri.getBoundary("S1"));
+    EXPECT_THROW(rri.getBoundary("missing"), std::invalid_argument);
+}
+
+TEST_F(ModelEditingTests, GET_REVERSIBLE) {
+    RoadRunner rri;
+    rri.addCompartment("compartment", 1.0, false);
+    rri.addParameter("k1", 0.5, false);
+    rri.addSpeciesConcentration("S1", "compartment", 1.0, false, false, "", false);
+    rri.addSpeciesConcentration("S2", "compartment", 0.0, false, false, "", false);
+    rri.addReaction("reaction1", {"S1"}, {"S2"}, "k1*S1");
+
+    rri.setReversible("reaction1", true);
+    EXPECT_TRUE(rri.getReversible("reaction1"));
+    rri.setReversible("reaction1", false);
+    EXPECT_FALSE(rri.getReversible("reaction1"));
+    EXPECT_THROW(rri.getReversible("missing"), std::invalid_argument);
+}
+
+TEST_F(ModelEditingTests, GET_PERSISTENT_AND_TRIGGER_INITIAL_VALUE) {
+    RoadRunner rri;
+    rri.addParameter("k1", 0.0);
+    rri.addRateRule("k1", "1");
+    rri.addEvent("e1", true, "k1 > 1");
+    rri.addEventAssignment("e1", "k1", "1");
+
+    rri.setPersistent("e1", true);
+    EXPECT_TRUE(rri.getPersistent("e1"));
+    rri.setPersistent("e1", false);
+    EXPECT_FALSE(rri.getPersistent("e1"));
+
+    rri.setTriggerInitialValue("e1", true);
+    EXPECT_TRUE(rri.getTriggerInitialValue("e1"));
+    rri.setTriggerInitialValue("e1", false);
+    EXPECT_FALSE(rri.getTriggerInitialValue("e1"));
+
+    EXPECT_THROW(rri.getPersistent("missing"), std::invalid_argument);
+    EXPECT_THROW(rri.getTriggerInitialValue("missing"), std::invalid_argument);
+}
+
+TEST_F(ModelEditingTests, GET_PERSISTENT_AND_TRIGGER_INITIAL_VALUE_REQUIRE_LEVEL_3) {
+    RoadRunner rri(2, 5);
+    rri.addParameter("k1", 0.0);
+    rri.addRateRule("k1", "1");
+    rri.addEvent("e1", true, "k1 > 1");
+    rri.addEventAssignment("e1", "k1", "1");
+
+    EXPECT_THROW(rri.getPersistent("e1"), std::runtime_error);
+    EXPECT_THROW(rri.getTriggerInitialValue("e1"), std::runtime_error);
+}

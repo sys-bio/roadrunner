@@ -1,3 +1,4 @@
+add_test_executable(test_llvm_AlgebraicRuleConverterTests test_targets AlgebraicRuleConverterTests.cpp)
 add_test_executable(test_llvm_LLVMModelDataSymbolsTests test_targets LLVMModelDataSymbolsTests.cpp)
 add_test_executable(test_llvm_MCJitTests test_targets MCJitTests.cpp JitTests.h)
 add_test_executable(test_llvm_LLJitTests test_targets LLJitTests.cpp JitTests.h)
@@ -18,5 +19,8 @@ add_test_executable(test_llvm_LLJitSectionRange test_targets LLJitSectionRange.c
 #add_executable(BuildAModel BuildAModel.cpp)
 #target_link_libraries(BuildAModel PRIVATE roadrunner-static gtest gtest_main)
 #target_include_directories(BuildAModel PRIVATE roadrunner-static)
+
+add_test_executable(test_llvm_JacobianSparsityTests test_targets JacobianSparsityTests.cpp)
+add_test_executable(test_llvm_SparseDQJacobianTests test_targets SparseDQJacobianTests.cpp)
 
 set(test_targets ${test_targets} PARENT_SCOPE)

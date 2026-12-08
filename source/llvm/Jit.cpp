@@ -2,6 +2,7 @@
 // Created by Ciaran on 25/10/2021.
 //
 
+#include <math.h>
 #include <stdint.h>
 #include <unordered_map>
 #include <rrRoadRunnerOptions.h>
@@ -19,8 +20,8 @@
 #pragma warning(disable: 4624)
 #endif
 
-#include "llvm/Support/TargetRegistry.h"
-#include "llvm/Support/Host.h"
+#include "llvm/MC/TargetRegistry.h"
+#include "llvm/TargetParser/Host.h"
 
 #ifdef _MSC_VER
 #pragma warning(default: 4146)
@@ -133,6 +134,8 @@ namespace rrllvm {
                 "eventAssign"));
         modelResources->getPiecewiseTriggerPtr = reinterpret_cast<GetPiecewiseTriggerCodeGen::FunctionPtr>(lookupFunctionAddress(
                 "getPiecewiseTrigger"));
+        modelResources->getBooleanLeafPtr = reinterpret_cast<GetBooleanLeafCodeGen::FunctionPtr>(lookupFunctionAddress(
+                "getBooleanLeaf"));
         modelResources->evalVolatileStoichPtr = reinterpret_cast<EvalVolatileStoichCodeGen::FunctionPtr>(lookupFunctionAddress(
                 "evalVolatileStoich"));
         modelResources->resetRateRuleStoichPtr = reinterpret_cast<ResetRateRuleStoichCodeGen::FunctionPtr>(lookupFunctionAddress(
@@ -221,7 +224,7 @@ namespace rrllvm {
         // For some reason I had a problem when I passed the default ctor for TargetLibraryInfoImpl in
         // std::string error;
         //TargetLibraryInfoImpl defaultImpl(TargetRegistry::lookupTarget(sys::getDefaultTargetTriple(), error));
-        llvm::TargetLibraryInfoImpl defaultImpl;
+        llvm::TargetLibraryInfoImpl defaultImpl{llvm::Triple()};
         llvm::TargetLibraryInfo targetLib(defaultImpl);
 
         if (targetLib.has(funcId)) {
@@ -340,7 +343,7 @@ namespace rrllvm {
 
     const llvm::Target *Jit::getDefaultTargetMachine() const {
         std::string err;
-        const llvm::Target *target = llvm::TargetRegistry::lookupTarget(getDefaultTargetTriple(), err);
+        const llvm::Target *target = llvm::TargetRegistry::lookupTarget(llvm::Triple(getDefaultTargetTriple()), err);
 
         // Print an error and exit if we couldn't find the requested target.
         // This generally occurs if we've forgotten to initialise the
@@ -352,10 +355,35 @@ namespace rrllvm {
         return target;
     }
 
+    std::unordered_map<std::string, void *> Jit::cLibraryFunctionAddresses() {
+        using fn_d1 = double (*)(double);
+        using fn_d2 = double (*)(double, double);
+        // the names are the ones of createCLibraryFunctions (llvm::TargetLibraryInfo)
+        return {
+                {"pow", (void *) static_cast<fn_d2>(&::pow)},
+                {"fabs", (void *) static_cast<fn_d1>(&::fabs)},
+                {"acos", (void *) static_cast<fn_d1>(&::acos)},
+                {"asin", (void *) static_cast<fn_d1>(&::asin)},
+                {"atan", (void *) static_cast<fn_d1>(&::atan)},
+                {"ceil", (void *) static_cast<fn_d1>(&::ceil)},
+                {"cos", (void *) static_cast<fn_d1>(&::cos)},
+                {"cosh", (void *) static_cast<fn_d1>(&::cosh)},
+                {"exp", (void *) static_cast<fn_d1>(&::exp)},
+                {"floor", (void *) static_cast<fn_d1>(&::floor)},
+                {"log", (void *) static_cast<fn_d1>(&::log)},
+                {"log10", (void *) static_cast<fn_d1>(&::log10)},
+                {"sin", (void *) static_cast<fn_d1>(&::sin)},
+                {"sinh", (void *) static_cast<fn_d1>(&::sinh)},
+                {"tan", (void *) static_cast<fn_d1>(&::tan)},
+                {"tanh", (void *) static_cast<fn_d1>(&::tanh)},
+                {"fmod", (void *) static_cast<fn_d2>(&::fmod)},
+        };
+    }
+
     FnMap Jit::externalFunctionSignatures() const {
         llvm::Type *double_type = llvm::Type::getDoubleTy(*context);
         llvm::Type *int_type = llvm::Type::getInt32Ty(*context);
-        llvm::Type *voidPtrType = llvm::Type::getInt8PtrTy(*context);
+        llvm::Type *voidPtrType = llvm::PointerType::getUnqual(*context);
 
         llvm::Type *args_i1[] = {int_type};
         llvm::Type *args_d1[] = {double_type};

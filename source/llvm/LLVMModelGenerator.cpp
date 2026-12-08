@@ -18,9 +18,15 @@
 #include "JitFactory.h"
 #include "ModelResources.h"
 #include "Random.h"
+#include "JacobianSparsity.h"
+#include <chrono>
 #include <rrLogger.h>
 #include <rrUtils.h>
 #include <Poco/Mutex.h>
+#include <rrConfig.h>
+#if defined(__linux__) && defined(__GLIBC__)
+#include <malloc.h>
+#endif
 
 #ifdef _MSC_VER
 #pragma warning(disable: 4146)
@@ -33,11 +39,8 @@
 #include "llvm/LLVMExecutableModel.h"
 #include "llvm/MCJit.h"
 
-#if LLVM_VERSION_MAJOR >= 13
+#include "llvm/LLJit.h"
 
-#   include "llvm/LLJit.h"
-
-#endif
 
 #ifdef _MSC_VER
 #pragma warning(default: 4146)
@@ -63,12 +66,25 @@ namespace rrllvm {
     static Poco::Mutex cachedModelsMutex;
     static ModelResourcesPtrMap cachedModelResources;
 
+    /**
+     * Calls malloc_trim(0) when it goes out of scope, if Config::MALLOC_TRIM_AFTER_LOAD
+     * is set. Declare it before the ModelGeneratorContext, so that it runs after the
+     * context has been destroyed. Does nothing unless the C library is glibc.
+     */
+    struct TrimHeapOnExit {
+        ~TrimHeapOnExit() {
+#if defined(__linux__) && defined(__GLIBC__)
+            if (rr::Config::getValue(rr::Config::MALLOC_TRIM_AFTER_LOAD).getAs<bool>()) {
+                malloc_trim(0);
+            }
+#endif
+        }
+    };
+
     inline void codeGeneration(ModelGeneratorContext& context, std::uint32_t options);
 
     inline ModelGeneratorContext
         createModelGeneratorContext(const libsbml::SBMLDocument* sbml, std::uint32_t options);
-
-    inline std::string getSBMLMD5(const std::string& sbml, const std::uint32_t& options);
 
     inline LLVMModelData* codeGenAddModuleAndMakeModelData(
         ModelGeneratorContext* modelGeneratorContext,
@@ -105,6 +121,7 @@ namespace rrllvm {
         dst->eventTriggerPtr = src->eventTriggerPtr;
         dst->eventAssignPtr = src->eventAssignPtr;
         dst->getPiecewiseTriggerPtr = src->getPiecewiseTriggerPtr;
+        dst->getBooleanLeafPtr = src->getBooleanLeafPtr;
         dst->evalVolatileStoichPtr = src->evalVolatileStoichPtr;
         dst->resetRateRuleStoichPtr = src->resetRateRuleStoichPtr;
         dst->evalConversionFactorPtr = src->evalConversionFactorPtr;
@@ -126,6 +143,7 @@ namespace rrllvm {
         EventTriggerCodeGen(context).createFunction();
         EventAssignCodeGen(context).createFunction();
         GetPiecewiseTriggerCodeGen(context).createFunction();
+        GetBooleanLeafCodeGen(context).createFunction();
         EvalVolatileStoichCodeGen(context).createFunction();
         ResetRateRuleStoichCodeGen(context).createFunction();
         EvalConversionFactorCodeGen(context).createFunction();
@@ -224,16 +242,6 @@ namespace rrllvm {
 
     }
 
-    std::string getSBMLMD5(const std::string& sbml, const std::uint32_t& options) {
-        std::string sbmlMD5;
-        sbmlMD5 = rr::getMD5(sbml);
-
-        if (options & LoadSBMLOptions::CONSERVED_MOIETIES) {
-            sbmlMD5 += "_conserved";
-        }
-        return sbmlMD5;
-    }
-
     /**
      * @brief collect a few essential calls for creating a model into a function
      * @details these operations are required in multiple places and so they are
@@ -255,8 +263,25 @@ namespace rrllvm {
          */
         modelGeneratorContext->getJitNonOwning()->addModule();
 
+        // models made later from these resources (see createModel) need the same number
+        modelResources->numPiecewiseTriggers = modelGeneratorContext->getNumPiecewiseTriggers();
+        modelResources->numBooleanLeaves = modelGeneratorContext->getNumBooleanLeaves();
+
+        {
+            auto start = std::chrono::steady_clock::now();
+            modelResources->jacobianStructure = JacobianSparsity::analyze(
+                    *modelGeneratorContext->getModel(), modelGeneratorContext->getModelDataSymbols(),
+                    options & LoadSBMLOptions::CONSERVED_MOIETIES);
+            const JacobianStructure &js = modelResources->jacobianStructure;
+            rrLog(Logger::LOG_DEBUG) << "Jacobian structure in "
+                                     << std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count()
+                                     << " s: " << (js.available() ? std::to_string(js.jacobian.nnz()) + " nonzeros, " +
+                                                                    std::to_string(js.numColors) + " colors"
+                                                                  : js.unavailableReason);
+        }
+
         LLVMModelData* modelData = createModelData(modelGeneratorContext->getModelDataSymbols(),
-            modelGeneratorContext->getRandom(), modelGeneratorContext->getNumPiecewiseTriggers());
+            modelGeneratorContext->getRandom(), modelResources->numPiecewiseTriggers, modelResources->numBooleanLeaves);
 
         uint llvmsize = ModelDataIRBuilder::getModelDataSize(
             modelGeneratorContext->getJitNonOwning()->getModuleNonOwning(),
@@ -288,11 +313,11 @@ namespace rrllvm {
     {
         SharedModelResourcesPtr modelResources = std::make_shared<ModelResources>();
 
-
+        TrimHeapOnExit trimHeapOnExit;
         ModelGeneratorContext modelGeneratorContext(doc, options, JitFactory::makeJitEngine(options));
 
         char* docSBML = doc->toSBML();
-        std::string sbmlMD5 = getSBMLMD5(std::string((const char*)docSBML), options);
+        std::string sbmlMD5 = rr::getSBMLMD5(std::string((const char*)docSBML), (int)options);
         if (modelResources->sbmlMD5.empty()) {
             modelResources->sbmlMD5 = sbmlMD5;
         }
@@ -472,7 +497,7 @@ namespace rrllvm {
 
             if (sp) {
                 rrLog(Logger::LOG_DEBUG) << "found a cached model for \"" << sbmlMD5 << "\"";
-                return new LLVMExecutableModel(sp, createModelData(*sp->symbols, sp->random, 0));
+                return new LLVMExecutableModel(sp, createModelData(*sp->symbols, sp->random, sp->numPiecewiseTriggers, sp->numBooleanLeaves));
             }
             else {
                 rrLog(Logger::LOG_DEBUG) << "no cached model found for " << sbmlMD5
@@ -483,13 +508,14 @@ namespace rrllvm {
         SharedModelResourcesPtr modelResources = std::make_shared<ModelResources>();
 
         /**
-         * The sbml md5 is used as the LLVM module name.
-         * This facilitates object caching via rrObjectCache since
+         * The key of the model (see rr::getSBMLMD5) is used as the LLVM module name.
+         * This facilitates object caching via SBMLModelObjectCache since
          * the LLVM module name is the key in the object map used to
          * cache the objects.
          */
         modelResources->sbmlMD5 = sbmlMD5;
 
+        TrimHeapOnExit trimHeapOnExit;
         ModelGeneratorContext modelGeneratorContext(sbml, options, JitFactory::makeJitEngine(options));
 
         // name the llvm module
@@ -563,7 +589,7 @@ namespace rrllvm {
         return str;
     }
 
-    LLVMModelData* createModelData(const rrllvm::LLVMModelDataSymbols& symbols, const Random* random, uint numPiecewiseTriggers) {
+    LLVMModelData* createModelData(const rrllvm::LLVMModelDataSymbols& symbols, const Random* random, uint numPiecewiseTriggers, uint numBooleanLeaves) {
         uint modelDataBaseSize = sizeof(LLVMModelData);
 
         uint numIndCompartments = static_cast<uint>(symbols.getIndependentCompartmentSize());
@@ -616,6 +642,7 @@ namespace rrllvm {
         modelData->numMultiSpeciesReferences = numMultiSpeciesReferences;
         modelData->numEvents = static_cast<uint>(symbols.getEventAttributes().size());
         modelData->numPiecewiseTriggers = numPiecewiseTriggers;
+        modelData->numBooleanLeaves = numBooleanLeaves;
 
         // set the aliases to the offsets
         uint offset = 0;

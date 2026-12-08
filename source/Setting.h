@@ -161,7 +161,7 @@ namespace rr {
          * @returns true is Setting is of type T
          */
         template<class T>
-        bool isType() {
+        bool isType() const {
             return std::holds_alternative<T>(value_);
         }
 
@@ -182,6 +182,16 @@ namespace rr {
          */
         template<class T>
         T *get_if() {
+            checkValidType<T>();
+            return std::get_if<T>(&value_);
+        }
+
+        /**
+         * @brief const version of Setting::get_if()
+         * @see Setting::get_if()
+         */
+        template<class T>
+        const T *get_if() const {
             checkValidType<T>();
             return std::get_if<T>(&value_);
         }
@@ -212,13 +222,22 @@ namespace rr {
          */
         template<class As>
         As getAs() const{
-            const std::type_info &inf = typeInfo();
             return visit([&](auto &&val) {
                 if constexpr (std::is_convertible_v<decltype(val), As>) {
-                    std::ostringstream os;
-                    os << "Cannot retrieve setting value:  you have requested the value as a ";
-                    os << "\"" << typeid(As).name() << "\", but the value of the setting is ";
-                    std::ostringstream oss_val;
+                    auto conversionError = [&](const char *reason) {
+                        std::ostringstream os;
+                        os << "Cannot retrieve setting value:  you have requested the value as a ";
+                        os << "\"" << typeid(As).name() << "\", but the value of the setting is ";
+                        if constexpr (std::is_integral_v<std::decay_t<decltype(val)>>) {
+                            std::ostringstream oss_val;
+                            oss_val << "\"" << val << "\", which is ";
+                            os << oss_val.str();
+                        } else if constexpr (std::is_same_v<std::decay_t<decltype(val)>, float>) {
+                            os << "\"" << val << "\", which is ";
+                        }
+                        os << reason << std::endl;
+                        return std::invalid_argument(os.str());
+                    };
 
                     // if we have some form of negative signed integer
                     bool isNegInt = false;
@@ -232,7 +251,6 @@ namespace rr {
                             int64val = *intValue;
                         }
                         uint64val = *intValue;
-                        oss_val << "\"" << *intValue << "\", which is ";
                     }
                     else if (auto intValue = std::get_if<int64_t>(&value_))
                     {
@@ -241,17 +259,14 @@ namespace rr {
                             isNegInt = true;
                             int64val = *intValue;
                         }
-                        oss_val << "\"" << *intValue << "\", which is ";
                         uint64val = *intValue;
                     }
                     else if (auto intValue = std::get_if<unsigned int>(&value_))
                     {
-                        oss_val << "\"" << *intValue << "\", which is ";
                         uint64val = *intValue;
                     }
                     else if (auto intValue = std::get_if<uint64_t>(&value_))
                     {
-                        oss_val << "\"" << *intValue << "\", which is ";
                         uint64val = *intValue;
                     }
                     if (isNegInt)
@@ -260,8 +275,7 @@ namespace rr {
                         if (typeid(As) == typeid(unsigned int) || typeid(As) == typeid(unsigned long)) {
                             // would prefer to throw std::bad_variant_access, but it seems
                             // it does not have the appropriate constructor (?)
-                            os << oss_val.str() << "negative." << std::endl;
-                            throw std::invalid_argument(os.str());
+                            throw conversionError("negative.");
                             return As{}; // oddly enough, this *is* necessary
                         }
                     }
@@ -269,8 +283,7 @@ namespace rr {
                     // and we try to convert to float, we have an error
                     if (auto lValue = std::get_if<float>(&value_)) {
                         if (*lValue > ((std::numeric_limits<float>::max)())) {
-                            os << "\"" << *lValue << "\", which is too large." << std::endl;
-                            throw std::invalid_argument(os.str());
+                            throw conversionError("too large.");
                             return As{}; // must be present
                         }
                     }
@@ -279,22 +292,19 @@ namespace rr {
                         (uint64val > ((std::int64_t)(std::numeric_limits<int>::max)()) && !isNegInt) ||
                             (isNegInt && int64val < ((std::int64_t)(std::numeric_limits<int>::min)())))
                     {
-                        os << oss_val.str() << "too large." << std::endl;
-                        throw std::invalid_argument(os.str());
+                        throw conversionError("too large.");
                         return As{}; // must be present
                     }
                     else if (typeid(As) == typeid(unsigned int) &&
                         uint64val > ((std::int64_t)(std::numeric_limits<unsigned int>::max)()))
                     {
-                        os << oss_val.str() << "too large." << std::endl;
-                        throw std::invalid_argument(os.str());
+                        throw conversionError("too large.");
                         return As{}; // must be present
                     }
                     else if (typeid(As) == typeid(int64_t) &&
                         (uint64val > ((std::int64_t)(std::numeric_limits<int64_t>::max)()) && !isNegInt))
                     {
-                        os << oss_val.str() << "too large." << std::endl;
-                        throw std::invalid_argument(os.str());
+                        throw conversionError("too large.");
                         return As{}; // must be present
                     }
                     return As(val);
@@ -303,7 +313,7 @@ namespace rr {
                     os << "Setting::getAs:TypeError. You have requested the conversion "
                           "of a \"" << typeid(decltype(val)).name() << "\" to a ";
                     os << "\"" << typeid(As).name() << "\" but this Setting contains ";
-                    os << "a \"" << inf.name() << "\". Note, see Setting::toString() "
+                    os << "a \"" << typeInfo().name() << "\". Note, see Setting::toString() "
                                                   "for string representation." << std::endl;
                     // would prefer to throw std::bad_variant_access, but it seems
                     // it does not have the appropriate constructor (?)
@@ -367,7 +377,7 @@ namespace rr {
          * template for the more general case, but only support for
          * std::vector<double> is needed.
          */
-        operator std::vector<double>() {
+        operator std::vector<double>() const {
             if (auto vec = get_if<std::vector<double>>()) {
                 return *vec;
             } else {
@@ -398,7 +408,7 @@ namespace rr {
          * types that are a part of setting_t.
          */
         template<typename T, class = typename std::enable_if<isValidVariantType<T, setting_t>::value>::type>
-        bool operator==(const T &otherSetting) {
+        bool operator==(const T &otherSetting) const {
             if (auto settingValue = get_if<T>()) {
                 return *settingValue == otherSetting;
             }
@@ -411,7 +421,7 @@ namespace rr {
          */
         template<typename T,
                 class = typename std::enable_if<isValidVariantType<T, setting_t>::value>::type>
-        bool operator!=(const T &setting) {
+        bool operator!=(const T &setting) const {
             return !(*this == setting);
         }
 
@@ -419,7 +429,7 @@ namespace rr {
          * @brief Equality operator, enabling the comparison
          * of this Setting with the other Setting
          */
-        bool operator==(const Setting &setting);
+        bool operator==(const Setting &setting) const;
 
         /**
          * @brief Equality operator, enabling the comparison
@@ -428,7 +438,7 @@ namespace rr {
          * const char*, the main templated `operated==(const T&)`
          * is not used. We therefore define this separately
          */
-        bool operator==(const char *setting);
+        bool operator==(const char *setting) const;
 
         /**
          * @brief Equality operator, enabling the comparison
@@ -437,13 +447,13 @@ namespace rr {
          * const char*, the main templated `operated==(const T&)`
          * is not used. We therefore define this separately.
          */
-        bool operator!=(const char *setting);
+        bool operator!=(const char *setting) const;
 
         /**
          * @brief Inequality operator, enabling the comparison
          * of this Setting with the other Setting
          */
-        bool operator!=(const Setting &setting);
+        bool operator!=(const Setting &setting) const;
 
 
         /**
@@ -593,7 +603,7 @@ namespace rr {
          * @brief gets a string representation
          * of the type stored in this Setting.
          */
-        std::string toString();
+        std::string toString() const;
 
     private:
 
@@ -606,7 +616,7 @@ namespace rr {
          * @see setting_t
          */
         template<class T>
-        void checkValidType() {
+        void checkValidType() const {
             if (!Setting::isValidType<T>()) {
                 std::ostringstream err;
                 err << "Setting does not support ";

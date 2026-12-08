@@ -4,7 +4,9 @@
 
 #include "gtest/gtest.h"
 #include "Matrix.h"
+#include <initializer_list>
 #include <limits>
+#include <vector>
 
 using namespace rr;
 
@@ -741,13 +743,23 @@ TEST_F(MatrixTests, Delete2ColsByName) {
     ASSERT_EQ(mat.rowNames, std::vector<std::string>({"R1", "R2", "R3"}));
 }
 
+// ls::Matrix used to dereference the first row of an empty input, which crashed.
+// These need a libroadrunner-deps whose rr-libstruct has the empty-input guard.
+TEST_F(MatrixTests, LsMatrixFromEmptyVectorOfVectors) {
+    ls::Matrix<double> empty(std::vector<std::vector<double>>{});
+    ASSERT_EQ(0u, empty.RSize());
+    ASSERT_EQ(0u, empty.CSize());
+}
 
+TEST_F(MatrixTests, LsMatrixFromEmptyInitializerList) {
+    ls::Matrix<double> empty(std::initializer_list<std::initializer_list<double>>{});
+    ASSERT_EQ(0u, empty.RSize());
+    ASSERT_EQ(0u, empty.CSize());
+}
 
-
-
-
-
-
-
-
-
+TEST_F(MatrixTests, LsMatrixFromVectorOfVectorsKeepsItsValues) {
+    ls::Matrix<double> m(std::vector<std::vector<double>>{{1, 2, 3}, {4, 5, 6}});
+    ASSERT_EQ(2u, m.RSize());
+    ASSERT_EQ(3u, m.CSize());
+    ASSERT_EQ(6.0, m(1, 2));
+}

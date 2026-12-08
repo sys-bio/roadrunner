@@ -56,7 +56,7 @@ namespace rrllvm
     {
         // make the set init value function
         llvm::Type* argTypes[] = {
-            llvm::PointerType::get(ModelDataIRBuilder::getStructType(this->module), 0),
+            llvm::PointerType::getUnqual(this->context),
             llvm::Type::getInt32Ty(this->context),
             llvm::Type::getDoubleTy(this->context)
         };
@@ -94,6 +94,9 @@ namespace rrllvm
         {
             llvm::BasicBlock* block = llvm::BasicBlock::Create(this->context, ids[i].first + "_block", this->function);
             this->builder.SetInsertPoint(block);
+
+            // the values cached in another case block do not dominate this one
+            loadResolver.flushCache();
 
             // the value we are attempting to store, make a copy in loop scope
             // because we can modify the copy.

@@ -17,7 +17,7 @@ class LLJitMapFunctionsToJitSymbolsTests : public MapFunctionsToJitSymbolsTests 
 public:
     LLJitMapFunctionsToJitSymbolsTests()
         : MapFunctionsToJitSymbolsTests(std::make_unique<LLJit>(LoadSBMLOptions().modelGeneratorOpt)){
-        Logger::setLevel(Logger::LOG_DEBUG);
+        //Logger::setLevel(Logger::LOG_DEBUG);
     };
 };
 
@@ -359,6 +359,34 @@ TEST_F(LLJitMapFunctionsToJitSymbolsTests, check_csr_matrix_get_nz_ViaModule){
 
 TEST_F(LLJitMapFunctionsToJitSymbolsTests, check_csr_matrix_set_nz_ViaModule){
     check_csr_matrix_set_nz_ViaModule();
+}
+
+namespace {
+    // makes the protected Jit::cLibraryFunctionAddresses callable from the tests
+    struct CLibraryFunctionAddressesAccess : public Jit {
+        using Jit::cLibraryFunctionAddresses;
+    };
+}
+
+TEST_F(LLJitMapFunctionsToJitSymbolsTests, CLibraryFunctionAddressesNamesAreDeclaredInModule) {
+    llvm::Module *module = jit->getModuleNonOwning();
+    for (const auto &[name, addr] : CLibraryFunctionAddressesAccess::cLibraryFunctionAddresses()) {
+        EXPECT_NE(addr, nullptr) << "no address for " << name;
+        EXPECT_NE(module->getFunction(name), nullptr) << name << " is bound but not declared in the module";
+    }
+}
+
+TEST_F(LLJitMapFunctionsToJitSymbolsTests, DeclaredCLibraryFunctionsAreBoundToAddresses) {
+    auto addresses = CLibraryFunctionAddressesAccess::cLibraryFunctionAddresses();
+    llvm::TargetLibraryInfoImpl defaultImpl{llvm::Triple()};
+    llvm::TargetLibraryInfo targetLib(defaultImpl);
+    llvm::LibFunc libFunc;
+    for (const llvm::Function &fn : *jit->getModuleNonOwning()) {
+        if (targetLib.getLibFunc(fn.getName(), libFunc)) {
+            EXPECT_EQ(addresses.count(fn.getName().str()), 1u)
+                << fn.getName().str() << " is declared as a C library function but is not in cLibraryFunctionAddresses";
+        }
+    }
 }
 
 #ifdef LIBSBML_HAS_PACKAGE_DISTRIB

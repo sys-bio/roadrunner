@@ -44,6 +44,8 @@ namespace rr {
 
     class SensitivitySolver;
 
+    struct SelectedRates;
+
     template<class IndexType, class DataType>
     class Matrix3D;
 
@@ -496,7 +498,7 @@ namespace rr {
         std::string getCurrentSBML(int level = 0, int version = 0);
 
         /**
-         * Picks up default options from config.
+         * Picks up default options from config.  Resets to the model's copy of the initial values for the given default selection record(s), unless SelectionRecord::SBML_INITIALIZE is included, in which case roadrunner's copy (and not the model's) is used.
          *
          * The current default is
          * SelectionRecord::TIME | SelectionRecord::RATE | SelectionRecord::FLOATING.
@@ -504,11 +506,10 @@ namespace rr {
         void reset();
 
         /**
-         * reset the model accordign to a bitfield specified by the
-         * SelectionRecord::SelectionType values.
+         * Resets to the model's copy of the initial values for the given selection record bitfield SelectionRecord::SelectionType values, unless SelectionRecord::SBML_INITIALIZE is included, in which case roadrunner's copy (and not the model's) is used.
          *
-         * Note, this would make more sense as an unsigned, however SWIG has issues mapping
-         * an enum to an unsigned, but seems to std::map enums just fine to an int.
+         * Note, this would make more sense as an unsigned int, however SWIG has issues mapping
+         * an enum to an unsigned, but seems to map enums just fine to an int.
          *
          * For example, to reset the floating species, time and rate rule values:
          * @code
@@ -1088,6 +1089,13 @@ namespace rr {
         void setBoundary(const std::string &sid, bool boundaryCondition, bool forceRegenerate = true);
 
         /**
+         * Get the boundary condition of an existing species
+         * @param sid: the ID of the species
+         * @throws std::invalid_argument if there is no species with this ID
+         */
+        bool getBoundary(const std::string &sid);
+
+        /**
          * Set the hasOnlySubstanceUnits attribute for an existing species.
          * @param sid: the ID of a species
          * @param hasOnlySubstanceUnits: the value of hasOnlySubstanceUnits attribute to be set
@@ -1107,42 +1115,24 @@ namespace rr {
         bool getHasOnlySubstanceUnits(const std::string &sid);
 
         /**
-         * Set initial amount for an existing species. Initial amount/concentration set before will be unset.
+         * Set initial amount for an existing species. Initial amount/concentration set before will be unset, and the model will be regenerated from the current set of initial values in the roadrunner object.
          * @param sid: the ID of a species
          * @param initAmount: the initial amount to be set
-         * @param forceRegenerate: a boolean value to indicate if the model is regenerated
-         *					       after this function call
-         *						   default value is true to regenerate model after each call
-         *                         of editing function
-         *						   to save time for editing for multiple times, one could
-         *					       set this flag to true only in the last call of editing
          */
         void setInitAmount(const std::string &sid, double initAmount);
 
 
         /**
-         * Set initial concentration for an existing species. Initial amount/concentration set before will be unset.
+         * Set initial concentration for an existing species. Initial amount/concentration set before will be unset, and the model will be regenerated from the current set of initial values in the roadrunner object.
          * @param sid: the ID of a species
          * @param initConcentration: the initial concentration to be set
-         * @param forceRegenerate: a boolean value to indicate if the model is regenerated
-         *					       after this function call
-         *						   default value is true to regenerate model after each call
-         *                         of editing function
-         *						   to save time for editing for multiple times, one could
-         *					       set this flag to true only in the last call of editing
          */
         void setInitConcentration(const std::string &sid, double initConcentration);
 
         /**
-         * Set initial value for any model element. Previous initial levels will be unset.
+         * Set initial value for any model element. Previous initial levels will be unset, and the model will be regenerated from the current set of initial values in the roadrunner object.
          * @param sid: the ID of a model element (if a species, use "S1" for amount or "[S1]" for concentration)
          * @param initValue:       the initial value to be set
-         * @param forceRegenerate: a boolean value to indicate if the model is regenerated
-         *					       after this function call
-         *						   default value is true to regenerate model after each call
-         *                         of editing function
-         *						   to save time for editing for multiple times, one could
-         *					       set this flag to true only in the last call of editing
          */
         void setInitValue(std::string sid, double initValue);
 
@@ -1151,7 +1141,7 @@ namespace rr {
          * addressed by species and reaction rather than by id (named
          * stoichiometries go through setInitValue instead). Throws if the
          * species appears more than once in the reaction, since it would be
-         * ambiguous which speciesReference to set.
+         * ambiguous which speciesReference to set.  The model will be regenerated from the current set of initial values in the roadrunner object.
          * @param speciesId: the ID of the species
          * @param reactionId: the ID of the reaction
          * @param initValue: the initial stoichiometry to be set
@@ -1172,6 +1162,13 @@ namespace rr {
          *					       set this flag to true only in the last call of editing
          */
         void setConstant(const std::string &sid, bool constant, bool forceRegenerate = true);
+
+        /**
+         * Get the constant attribute of an existing species/ parameter/ compartment
+         * @param sid: the ID of a species/ parameter/ compartment
+         * @throws std::invalid_argument if there is no species, parameter or compartment with this ID
+         */
+        bool getConstant(const std::string &sid);
 
 
         /*
@@ -1231,6 +1228,13 @@ namespace rr {
         *					      set this flag to true only in the last call of editing
         */
         void setReversible(const std::string &rid, bool reversible, bool forceRegenerate = true);
+
+        /**
+         * Get the reversible attribute of an existing reaction in the current model
+         * @param rid: the ID of the reaction
+         * @throws std::invalid_argument if there is no reaction with this ID
+         */
+        bool getReversible(const std::string &rid);
 
 
         /*
@@ -1349,6 +1353,50 @@ namespace rr {
         void removeRules(const std::string &vid, bool useInitialValue = false, bool forceRegenerate = true);
 
 
+        /**
+         * Add an algebraic rule, 0 = formula, to the current model.
+         * Only linear rules are supported. The symbol the rule determines is chosen
+         * when the model is regenerated, and can't be set with setValue afterwards.
+         * If regenerating the model fails, for example because the rule isn't linear,
+         * the rule is taken out of the model again before the exception is passed on.
+         * @param id: ID of the new rule, used to remove it again. It is stored as the
+         *            rule's id in SBML Level 3 Version 2 and later, and as its metaid
+         *            in earlier versions, which don't give algebraic rules an id.
+         * @param formula: the math formula that the rule sets to zero
+         * @param forceRegenerate: a boolean value to indicate if the model is regenerated
+         *					      after this function call
+         *						  default value is true to regenerate model after each call
+         *                         of editing function
+         *						  to save time for editing for multiple times, one could
+         *					      set this flag to true only in the last call of editing
+         */
+        void addAlgebraicRule(const std::string &id, const std::string &formula, bool forceRegenerate = true);
+
+
+        /**
+         * Remove an algebraic rule added with addAlgebraicRule, or any algebraic rule
+         * whose id or metaid is @p id, from the current model. No value is filled in
+         * for the symbol it determined: that symbol keeps its own initial value from
+         * the SBML, or stays without one. If that leaves a symbol without a value,
+         * regenerating fails with the usual "missing a value" error and the rule is
+         * put back. To give the symbol a value instead, remove the rule with
+         * forceRegenerate = false and then call setValue("init(x)", value).
+         * @param id: id or metaid of the algebraic rule
+         * @param forceRegenerate: a boolean value to indicate if the model is regenerated
+         *					       after this function call
+         */
+        void removeAlgebraicRule(const std::string &id, bool forceRegenerate = true);
+
+
+        /**
+         * The ids of the algebraic rules in the current model, using the metaid of a
+         * rule that has no id. A rule that has neither when the model is loaded is
+         * given the id (the metaid before SBML Level 3 Version 2) _alg0, _alg1, ...,
+         * skipping any name that something else in the model already uses.
+         */
+        std::vector<std::string> getAlgebraicRuleIds() const;
+
+
         /*
         * Add an initial assignment to an exsiting symbol of the current model
         * @param vid: ID of symbol
@@ -1419,6 +1467,14 @@ namespace rr {
         */
         void setPersistent(const std::string &eid, bool persistent, bool forceRegenerate = true);
 
+        /**
+         * Get the persistent attribute of the trigger of the given event
+         * @param eid: the ID of the event of the trigger
+         * @throws std::runtime_error if the SBML level is lower than 3
+         * @throws std::invalid_argument if there is no such event, or it has no trigger
+         */
+        bool getPersistent(const std::string &eid);
+
         /*
         * Set the initial value attribute of the trigger of given event
         * @param eid: the ID of the event of the trigger
@@ -1431,6 +1487,14 @@ namespace rr {
         *					      set this flag to true only in the last call of editing
         */
         void setTriggerInitialValue(const std::string &eid, bool initValue, bool forceRegenerate = true);
+
+        /**
+         * Get the initial value attribute of the trigger of the given event
+         * @param eid: the ID of the event of the trigger
+         * @throws std::runtime_error if the SBML level is lower than 3
+         * @throws std::invalid_argument if there is no such event, or it has no trigger
+         */
+        bool getTriggerInitialValue(const std::string &eid);
 
         /*
         * Add priority to an existing event in the model
@@ -1671,12 +1735,12 @@ namespace rr {
          * The model is not regenerated or recompiled: this only reseeds the generators. If
          * @p resetModel is true (the default) the model is then also reset with
          * reset(SelectionRecord::ALL), which restarts the simulation at time 0 and evaluates all
-         * the initial assignments again, so values drawn when the model was loaded (for example an
+         * the initial assignments again, so values drawn from a distribution when the model was loaded (for example an
          * initial assignment that uses a distribution function) are drawn again with the new seed.
-         * That reset also discards any init() values that were changed, and the current values.
+         * That reset also uses roadrunner's copy of all initial values.
          * With @p resetModel false, the current and initial values and the current time stay as
          * they are, and values already drawn are not drawn again. To seed the very first draw,
-         * set Config::RANDOM_SEED before creating the RoadRunner.
+         * set Config::RANDOM_SEED before creating the RoadRunner object.
          *
          * @param seed the seed to use; negative means a seed taken from the system clock
          * @param resetModel whether to reset the model after reseeding (default true)
@@ -1884,6 +1948,13 @@ namespace rr {
     private:
 
         /**
+         * True if an algebraic rule in the SBML is what determines sId, so it
+         * has no assignment or rate rule of its own. Used to name the right
+         * kind of rule when setting it fails.
+         */
+        bool isSolvedByAlgebraicRule(const std::string &sId) const;
+
+        /**
          * True once the llvm initialization routines have been run.
          * This is necessary because they are not threadsafe.
          */
@@ -1925,7 +1996,32 @@ namespace rr {
         bool populateResult();
 
 
-        double getNthSelectedOutput(size_t index, double currentTime);
+        /**
+         * the value of the n'th selection, using the rates of the output row
+         * if given, see evaluateSelectedRates
+         */
+        double getNthSelectedOutput(size_t index, double currentTime,
+                                    const SelectedRates *rates = nullptr);
+
+        /**
+         * Evaluates once for the selections of an output row the values that
+         * the model can only calculate for all of its elements at once: the
+         * reaction rates, the rates of change of the floating species and the
+         * rates of change given by rate rules. Returns nullptr if none of the
+         * selections needs them. Reading each of them on its own made an
+         * output row quadratic in the size of the model.
+         */
+        const SelectedRates *evaluateSelectedRates(const std::vector<SelectionRecord> &selections);
+
+        /**
+         * the value of a selection, using the rates from evaluateSelectedRates if given
+         */
+        double getValue(const SelectionRecord &record, const SelectedRates *rates);
+
+        /**
+         * the rate of change of the amount of a floating species selection
+         */
+        double getFloatingAmountRate(const SelectionRecord &record, const SelectedRates *rates);
 
         bool isParameterUsed(const std::string &sid);
 
@@ -1992,6 +2088,12 @@ namespace rr {
         * Remove a variable from the current model.
         */
         void removeVariable(const std::string &sid);
+
+        /*
+        * After the rule for vid has been removed and the model regenerated, give vid
+        * its initial value, and also its current value if useInitialValueAsCurrent.
+        */
+        void applyRemovedRuleValues(const std::string &vid, bool assignment, bool useInitialValueAsCurrent);
 
         /*
         * check recursively if a ASTnode or any of its child has the given variable

@@ -72,7 +72,7 @@ public:
     virtual void evalInitialConditions();
 
     /**
-     * reset the model to its original state
+     * reset the model to its original state, modulo any changes to that initial state from calling setValue('init(x)').
      */
     virtual void reset();
 
@@ -483,6 +483,8 @@ public:
     virtual double getNextPendingEventTime(bool pop);
 
     virtual int getPendingEventSize();
+
+    virtual bool eventAssignmentDue(double time, const unsigned char *previousEventStatus);
 
     void removePendingAssignmentForIndex(int eventIndex);
 

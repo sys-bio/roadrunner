@@ -51,16 +51,16 @@ namespace rrllvm {
 
     static std::mutex LLJitMtx;
 
-    llvm::CodeGenOpt::Level convertRRCodeGenOptLevelToLLVM(std::uint32_t options) {
+    llvm::CodeGenOptLevel convertRRCodeGenOptLevelToLLVM(std::uint32_t options) {
         // these should be mutually exclusive
         if (options & rr::LoadSBMLOptions::NONE)
-            return llvm::CodeGenOpt::None;
+            return llvm::CodeGenOptLevel::None;
         else if (options & rr::LoadSBMLOptions::LESS)
-            return llvm::CodeGenOpt::Less;
+            return llvm::CodeGenOptLevel::Less;
         else if (options & rr::LoadSBMLOptions::DEFAULT)
-            return llvm::CodeGenOpt::Default;
+            return llvm::CodeGenOptLevel::Default;
         else if (options & rr::LoadSBMLOptions::AGGRESSIVE)
-            return llvm::CodeGenOpt::Aggressive;
+            return llvm::CodeGenOptLevel::Aggressive;
         else {
             throw std::invalid_argument("None of the LLJIT_OPTIMIZATION_LEVELS are set to true");
         }
@@ -78,8 +78,48 @@ namespace rrllvm {
     {
     }
 
+    LLJitObjectCache::LLJitObjectCache(bool reuseCachedObjects)
+        : reuseCachedObjects(reuseCachedObjects)
+    {
+    }
+
+    void LLJitObjectCache::notifyObjectCompiled(const llvm::Module *M, llvm::MemoryBufferRef obj) {
+        rrLogDebug << "module: " << M->getModuleIdentifier() << " is compiled";
+        SBMLModelObjectCache::ObjectPtr stored = SBMLModelObjectCache::getObjectCache().store(
+                M->getModuleIdentifier(), obj);
+        std::lock_guard<std::mutex> lock(mtx);
+        moduleObject = stored;
+    }
+
+    std::unique_ptr<llvm::MemoryBuffer> LLJitObjectCache::getObject(const llvm::Module *M) {
+        if (!reuseCachedObjects) {
+            rrLogDebug << "Compiling " << M->getModuleIdentifier()
+                       << " without looking in the object cache (RECOMPILE)";
+            return nullptr;
+        }
+
+        SBMLModelObjectCache::ObjectPtr cached = SBMLModelObjectCache::getObjectCache().find(
+                M->getModuleIdentifier());
+        if (!cached) {
+            rrLogDebug << "No object for " << M->getModuleIdentifier() << " in cache. Compiling";
+            return nullptr;
+        }
+
+        rrLogDebug << "Object for " << M->getModuleIdentifier() << " loaded from cache.";
+        std::lock_guard<std::mutex> lock(mtx);
+        moduleObject = cached;
+        // a view of the object, which moduleObject keeps alive as long as this LLJit
+        return llvm::MemoryBuffer::getMemBuffer(cached->getMemBufferRef(), false);
+    }
+
+    SBMLModelObjectCache::ObjectPtr LLJitObjectCache::getModuleObject() {
+        std::lock_guard<std::mutex> lock(mtx);
+        return moduleObject;
+    }
+
     LLJit::LLJit(std::uint32_t options)
         : Jit(options)
+        , objectCache(std::make_unique<LLJitObjectCache>(!(options & LoadSBMLOptions::RECOMPILE)))
         , llJit()
     {
 
@@ -97,6 +137,7 @@ namespace rrllvm {
                                         "Cannot create JitTargetMachineBuilder");
         }
         auto JTMB = *expectedJTMB;
+        const llvm::Triple hostTriple = JTMB.getTargetTriple();
 
         /**
          * None, Less, Default or Aggressive are the options.
@@ -148,10 +189,9 @@ namespace rrllvm {
          */
         int numCompileThreads = rr::Config::getValue(rr::Config::LLJIT_NUM_THREADS).getAs<int>();
 
-        // in case c++ fails to detect num cores from hardware
-        // when using default options.
-        if (numCompileThreads == 0) {
-            numCompileThreads = 1;
+        // 0 compiles on the calling thread; negative values are treated as 0.
+        if (numCompileThreads < 0) {
+            numCompileThreads = 0;
         }
 
         rrLogDebug << "Compiling model with LLJit, num threads: " << numCompileThreads;
@@ -180,15 +220,18 @@ namespace rrllvm {
                     if (numCompileThreads > 0)
                         return std::make_unique<llvm::orc::ConcurrentIRCompiler>(
                                 std::move(JTMB),
-                                &SBMLModelObjectCache::getObjectCache());
+                                objectCache.get());
 
                     return std::make_unique<llvm::orc::TMOwningSimpleCompiler>(
                             std::move(*TM),
-                            &SBMLModelObjectCache::getObjectCache());
+                            objectCache.get());
                 });
 
         // Allocate the sections of each object from one contiguous range (issue 1368).
-        llJitBuilder.setObjectLinkingLayerCreator(createRangeObjectLayer);
+        llJitBuilder.setObjectLinkingLayerCreator(
+                [hostTriple](llvm::orc::ExecutionSession &ES, llvm::jitlink::JITLinkMemoryManager &) {
+                    return createRangeObjectLayer(ES, hostTriple);
+                });
 
         auto llJitExpected = llJitBuilder.create();
         if (!llJitExpected) {
@@ -209,7 +252,7 @@ namespace rrllvm {
 
 
     void LLJit::mapFunctionsToJitSymbols() {
-        llvm::DenseMap<llvm::orc::SymbolStringPtr, llvm::JITEvaluatedSymbol> map{};
+        llvm::orc::SymbolMap map{};
         for (auto[fnName, fnTy_addr_pair]: externalFunctionSignatures()) {
             auto[fnTy, addr] = fnTy_addr_pair;
             /**
@@ -223,7 +266,9 @@ namespace rrllvm {
             // std::string mangled = mangleName(fnName);
             Function::Create(fnTy, Function::ExternalLinkage, fnName, getModuleNonOwning());
             map.insert({
-                               llJit->mangleAndIntern(fnName), JITEvaluatedSymbol::fromPointer(addr)
+                               llJit->mangleAndIntern(fnName),
+                               llvm::orc::ExecutorSymbolDef(llvm::orc::ExecutorAddr::fromPtr(addr),
+                                                            llvm::JITSymbolFlags::Exported | llvm::JITSymbolFlags::Callable)
                        });
         }
         // these call out to functions that create the necessary function if
@@ -232,11 +277,25 @@ namespace rrllvm {
         ModelDataIRBuilder::getCSRMatrixGetNZDecl(getModuleNonOwning());
 
         map.insert({llJit->mangleAndIntern(std::string(ModelDataIRBuilder::csr_matrix_set_nzName)),
-                    JITEvaluatedSymbol::fromPointer(&rr::csr_matrix_set_nz)}
+                    llvm::orc::ExecutorSymbolDef(llvm::orc::ExecutorAddr::fromPtr(&rr::csr_matrix_set_nz),
+                                                 llvm::JITSymbolFlags::Exported | llvm::JITSymbolFlags::Callable)}
         );
         map.insert({llJit->mangleAndIntern(std::string(ModelDataIRBuilder::csr_matrix_get_nzName)),
-                    JITEvaluatedSymbol::fromPointer(&rr::csr_matrix_get_nz)}
+                    llvm::orc::ExecutorSymbolDef(llvm::orc::ExecutorAddr::fromPtr(&rr::csr_matrix_get_nz),
+                                                 llvm::JITSymbolFlags::Exported | llvm::JITSymbolFlags::Callable)}
         );
+
+        // The C library functions which createCLibraryFunctions declared are bound to the
+        // ones roadrunner is linked against, so that the generator of the process (above) is
+        // never asked for them: on Windows it returns the export of the module loaded last,
+        // which depends on the load order of the process (see cLibraryFunctionAddresses).
+        for (auto [fnName, addr]: cLibraryFunctionAddresses()) {
+            map.insert({
+                               llJit->mangleAndIntern(fnName),
+                               llvm::orc::ExecutorSymbolDef(llvm::orc::ExecutorAddr::fromPtr(addr),
+                                                            llvm::JITSymbolFlags::Exported | llvm::JITSymbolFlags::Callable)
+                       });
+        }
 
         llvm::Error err = llJit->getMainJITDylib().define(llvm::orc::absoluteSymbols(map));
         if (err) {
@@ -248,7 +307,7 @@ namespace rrllvm {
 
     std::uint64_t LLJit::lookupFunctionAddress(const std::string &name) {
         // automatically looks up manged name
-        llvm::Expected<llvm::JITEvaluatedSymbol> expectedSymbol = llJit->lookup(name);
+        llvm::Expected<llvm::orc::ExecutorAddr> expectedSymbol = llJit->lookup(name);
         if (!expectedSymbol) {
             std::string err = "Could not find symbol " + mangleName(name);
             rrLogErr << err;
@@ -258,9 +317,9 @@ namespace rrllvm {
                     "[symbol lookup error] ");
             throw std::logic_error(err);
         }
-        llvm::JITEvaluatedSymbol symbol = *expectedSymbol;
+        llvm::orc::ExecutorAddr symbol = *expectedSymbol;
         rrLogInfo << "LLJit has loaded jit'd function called " << name;
-        return symbol.getAddress();
+        return symbol.getValue();
     }
 
 
@@ -326,12 +385,11 @@ namespace rrllvm {
     }
 
     std::unique_ptr<llvm::MemoryBuffer> LLJit::getCompiledModelFromCache(const std::string &sbmlMD5) {
-        SBMLModelObjectCache &cache = SBMLModelObjectCache::getObjectCache();
-        auto v = cache.inspect();
-        LLVMContext ctx;
-        std::unique_ptr<llvm::Module> m = std::make_unique<llvm::Module>(sbmlMD5, ctx);
-        std::unique_ptr<llvm::MemoryBuffer> objBuf = cache.getObject(m.get());
-        return std::move(objBuf);
+        SBMLModelObjectCache::ObjectPtr obj = SBMLModelObjectCache::getObjectCache().find(sbmlMD5);
+        if (!obj) {
+            return nullptr;
+        }
+        return llvm::MemoryBuffer::getMemBufferCopy(obj->getBuffer(), obj->getBufferIdentifier());
     }
 
     llvm::orc::LLJIT *LLJit::getLLJitNonOwning() {
@@ -362,9 +420,8 @@ namespace rrllvm {
     }
 
     std::string LLJit::getModuleAsString(std::string sbmlMD5) {
-        std::unique_ptr<llvm::MemoryBuffer> memBuf = getCompiledModelFromCache(sbmlMD5);
-        MemoryBufferRef memBufRef = memBuf->getMemBufferRef();
-        std::string s = memBufRef.getBuffer().str();
+        SBMLModelObjectCache::ObjectPtr obj = objectCache->getModuleObject();
+        std::string s = obj ? obj->getBuffer().str() : std::string();
         if (s.empty()) {
             std::string err = "Unable to convert module to string. Have you made a call to addModule or addObject yet?";
             rrLogErr << err;
@@ -374,4 +431,4 @@ namespace rrllvm {
     };
 
 
-}
+}

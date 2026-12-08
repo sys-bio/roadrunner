@@ -14,10 +14,12 @@
 #include <cmath>
 #include <math.h>
 
-extern "C" {
-#include <clapack/f2c.h>
-#include <clapack/clapack.h>
-}
+#if defined(__has_include)
+#if !__has_include(<rr-libstruct/lsLapack.h>)
+#error "libroadrunner-deps is too old: it must provide rr-libstruct/lsLapack.h (BLAS and LAPACK from OpenBLAS). Update libroadrunner-deps."
+#endif
+#endif
+#include <rr-libstruct/lsLapack.h>
 
 namespace rr {
 
@@ -119,9 +121,9 @@ namespace rr {
         rrLog(Logger::LOG_DEBUG) <<
                                  "RK45Integrator::integrate(" << t << ", " << tDiff << ")";
 
-        integer n = stateVectorSize;
-        integer inc = 1;
-        integer i;
+        ls_int n = stateVectorSize;
+        ls_int inc = 1;
+        ls_int i;
         double alpha = 0;
         double error, q;
         double tCur = t;
@@ -150,6 +152,8 @@ namespace rr {
             }
 
             mModel->setTime(tCur);
+
+            workCounters.numRhsEvals += 6;
 
             // k1 = f(t_n, y_n)
             mModel->getStateVectorRate(tCur, y, k1);
@@ -241,6 +245,7 @@ namespace rr {
             if (!(error <= epsilon)) {
                 if (hTry > hmin) {
                     // step rejected, try again with a smaller step
+                    workCounters.numErrTestFails++;
                     hProp = std::max(q * h, hmin);
                     continue;
                 }
@@ -256,6 +261,8 @@ namespace rr {
             }
 
             rrLog(Logger::LOG_DEBUG) << "RK45: Update state std::vector";
+
+            workCounters.numSteps++;
 
             // The state is advanced with the step size h that was tried, i.e. the one that the
             // k's and the error estimate belong to (and not with the next proposed one).
@@ -309,6 +316,9 @@ namespace rr {
         return tCur;
     }
 
+    // Events are applied only here, at the initial time: the steps of integrate do not apply them.  A
+    // variable step run therefore has no rows before and after an event assignment.  They would be
+    // reported where ExecutableModel::eventAssignmentDue is true, as CVODEIntegrator does.
     void RK45Integrator::testRootsAtInitialTime() {
         std::vector<unsigned char> initialEventStatus(mModel->getEventTriggers(0, 0, 0), false);
         mModel->getEventTriggers(initialEventStatus.size(), 0,
@@ -317,7 +327,16 @@ namespace rr {
     }
 
     void RK45Integrator::applyEvents(double timeEnd, std::vector<unsigned char> &previousEventStatus) {
-        mModel->applyEvents(timeEnd, previousEventStatus.size() == 0 ? NULL : &previousEventStatus[0], y, y);
+        workCounters.numEvents += mModel->applyEvents(timeEnd, previousEventStatus.size() == 0 ? NULL : &previousEventStatus[0], y, y);
+    }
+
+    std::unordered_map<std::string, Setting> RK45Integrator::getStatistics() {
+        return {
+            {"num_steps", Setting(workCounters.numSteps)},
+            {"num_rhs_evals", Setting(workCounters.numRhsEvals)},
+            {"num_err_test_fails", Setting(workCounters.numErrTestFails)},
+            {"num_events", Setting(workCounters.numEvents)},
+        };
     }
 
     void RK45Integrator::restart(double t0) {

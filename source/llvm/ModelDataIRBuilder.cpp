@@ -104,7 +104,8 @@ ModelDataIRBuilder::ModelDataIRBuilder(Value *modelData,
         IRBuilder<> &b) :
         modelData(modelData),
         builder(b),
-        symbols(symbols)
+        symbols(symbols),
+        modelDataStructType(StructType::getTypeByName(b.getContext(), LLVMModelDataName))
 
 {
     validateStruct(modelData, __FUNC__);
@@ -123,10 +124,7 @@ llvm::Value* ModelDataIRBuilder::createGlobalParamGEP(const std::string& id)
 llvm::Value* ModelDataIRBuilder::createGEP(ModelDataFields field)
 {
     const char* fieldName = LLVMModelDataSymbols::getFieldName(field);
-	// FIXME:
-	// The interface for this function was changed, and I'm unsure how to get the correct type, so I just made it double
-	// Okay, now I think I understand how to get the actual type
-    return builder.CreateStructGEP(cast<PointerType>(modelData->getType()->getScalarType())->getElementType(), modelData, (unsigned)field, Twine(fieldName) + Twine("_gep"));
+    return builder.CreateStructGEP(modelDataStructType, modelData, (unsigned)field, Twine(fieldName) + Twine("_gep"));
 }
 
 
@@ -137,8 +135,8 @@ llvm::Value* ModelDataIRBuilder::createGEP(ModelDataFields field,
     {
         Twine fieldName = LLVMModelDataSymbols::getFieldName(field);
         Value *fieldGEP = createGEP(field);
-        Value *load = builder.CreateLoad(fieldGEP->getType()->getPointerElementType(), fieldGEP, fieldName + "_load");
-        return builder.CreateConstGEP1_32(load->getType()->getScalarType()->getPointerElementType(), load, index, name + "_gep");
+        Value *load = builder.CreateLoad(builder.getPtrTy(), fieldGEP, fieldName + "_load");
+        return builder.CreateConstGEP1_32(builder.getDoubleTy(), load, index, name + "_gep");
     }
     else
     {
@@ -152,30 +150,16 @@ llvm::Value* ModelDataIRBuilder::createGEP(ModelDataFields field,
             ConstantInt::get(Type::getInt32Ty(context), index),
         };
 
-        return builder.CreateInBoundsGEP(modelData->getType()->getScalarType()->getPointerElementType(), modelData, idxs, name + "_gep");
+        return builder.CreateInBoundsGEP(modelDataStructType, modelData, idxs, name + "_gep");
     }
 }
 
-/**
- * @brief abstract out the llvm::StructType::getTypeByName which
- * has been removed in llvm 12.
- */
-llvm::StructType *getTypeByName(llvm::Module *module, std::string name)
-{
-    llvm::StructType *t;
-#if LLVM_VERSION_MAJOR >= 13
-    t = llvm::StructType::getTypeByName(module->getContext(), name);
-#else
-    t = module->getTypeByName(name);
-#endif
-  return t;
-}
 
 
 llvm::StructType* ModelDataIRBuilder::getCSRSparseStructType(
         llvm::Module* module, llvm::ExecutionEngine* engine)
 {
-    StructType *structType = getTypeByName(module, csr_matrixName);
+    StructType *structType = StructType::getTypeByName(module->getContext(), csr_matrixName);
 
     if (!structType)
     {
@@ -186,24 +170,16 @@ llvm::StructType* ModelDataIRBuilder::getCSRSparseStructType(
         elements.push_back(Type::getInt32Ty(context));                        // int m;
         elements.push_back(Type::getInt32Ty(context));                        // int n;
         elements.push_back(Type::getInt32Ty(context));                        // int nnz;
-        elements.push_back(Type::getDoublePtrTy(context));                    // double* values;
-        elements.push_back(Type::getInt32PtrTy(context));                     // int* colidx;
-        elements.push_back(Type::getInt32PtrTy(context));                     // int* rowptr;
+        elements.push_back(PointerType::getUnqual(context));                  // double* values;
+        elements.push_back(PointerType::getUnqual(context));                  // int* colidx;
+        elements.push_back(PointerType::getUnqual(context));                  // int* rowptr;
 
         structType = StructType::create(context, elements, csr_matrixName);
 
         if (engine)
         {
-#if (LLVM_VERSION_MAJOR > 3)
 			const DataLayout& dl = engine->getDataLayout();
 			uint64_t llvm_size = dl.getTypeStoreSize(structType);
-#elif(LLVM_VERSION_MAJOR >= 3) && (LLVM_VERSION_MINOR >= 2)
-            const DataLayout *dl = engine->getDataLayout();
-            uint64_t llvm_size = dl->getTypeStoreSize(structType);
-#else
-            const TargetData* td = engine->getTargetData();
-            uint64_t llvm_size = td->getTypeStoreSize(structType);
-#endif
 
             if (sizeof(csr_matrix) != llvm_size)
             {
@@ -227,7 +203,7 @@ llvm::Function* ModelDataIRBuilder::getCSRMatrixSetNZDecl(Module *module)
     {
         // bool csr_matrix_set_nz(csr_matrix *mat, int row, int col, double val);
         Type *args[] = {
-                getCSRSparseStructType(module)->getPointerTo(),
+                PointerType::getUnqual(module->getContext()),
                 Type::getInt32Ty(module->getContext()),
                 Type::getInt32Ty(module->getContext()),
                 Type::getDoubleTy(module->getContext())
@@ -250,7 +226,7 @@ llvm::Function* ModelDataIRBuilder::getCSRMatrixGetNZDecl(Module *module)
     {
         // double csr_matrix_get_nz(const csr_matrix* mat, int row, int col)
         Type *args[] = {
-                getCSRSparseStructType(module)->getPointerTo(),
+                PointerType::getUnqual(module->getContext()),
                 Type::getInt32Ty(module->getContext()),
                 Type::getInt32Ty(module->getContext())
         };
@@ -286,7 +262,7 @@ llvm::Value* ModelDataIRBuilder::createFloatSpeciesAmtLoad(
         const std::string& id, const llvm::Twine& name)
 {
     Value *gep = createFloatSpeciesAmtGEP(id, name + "_gep");
-    return builder.CreateLoad(gep->getType()->getPointerElementType(), gep, name);
+    return builder.CreateLoad(builder.getDoubleTy(), gep, name);
 }
 
 llvm::Value* ModelDataIRBuilder::createFloatSpeciesAmtStore(
@@ -310,7 +286,7 @@ llvm::Value* ModelDataIRBuilder::createFloatSpeciesAmtRateLoad(
         const std::string& id, const llvm::Twine& name)
 {
     Value *gep = createFloatSpeciesAmtRateGEP(id, name + "_gep");
-    return builder.CreateLoad(gep->getType()->getPointerElementType(), gep, name);
+    return builder.CreateLoad(builder.getDoubleTy(), gep, name);
 }
 
 llvm::Value* ModelDataIRBuilder::createFloatSpeciesAmtRateStore(
@@ -348,7 +324,7 @@ llvm::CallInst* ModelDataIRBuilder::createCSRMatrixGetNZ(IRBuilder<> &builder,
 llvm::Value* ModelDataIRBuilder::createLoad(ModelDataFields field, unsigned index, const llvm::Twine& name)
 {
     Value *gep = this->createGEP(field, index, name);
-    return builder.CreateLoad(gep->getType()->getPointerElementType(), gep, name);
+    return builder.CreateLoad(builder.getDoubleTy(), gep, name);
 }
 
 llvm::Value* ModelDataIRBuilder::createRateRuleValueGEP(const std::string& id,
@@ -366,7 +342,7 @@ llvm::Value* ModelDataIRBuilder::createRateRuleValueLoad(const std::string& id,
 {
     Value *gep = createRateRuleValueGEP(id);
     Twine loadName = (name.isTriviallyEmpty() ? id : name) + "_load";
-    return builder.CreateLoad(gep->getType()->getPointerElementType(), gep, loadName);
+    return builder.CreateLoad(builder.getDoubleTy(), gep, loadName);
 }
 
 llvm::Value* ModelDataIRBuilder::createRateRuleValueStore(const std::string& id,
@@ -391,7 +367,7 @@ llvm::Value* ModelDataIRBuilder::createRateRuleRateLoad(const std::string& id,
 {
     Value *gep = createRateRuleRateGEP(id);
     Twine loadName = (name.isTriviallyEmpty() ? id : name) + "_load";
-    return builder.CreateLoad(gep->getType()->getPointerElementType(), gep, loadName);
+    return builder.CreateLoad(builder.getDoubleTy(), gep, loadName);
 }
 
 llvm::Value* ModelDataIRBuilder::createRateRuleRateStore(const std::string& id,
@@ -412,7 +388,7 @@ llvm::Value* ModelDataIRBuilder::createCompLoad(const std::string& id,
         const llvm::Twine& name)
 {
     Value *gep = createCompGEP(id);
-    return builder.CreateLoad(gep->getType()->getPointerElementType(), gep, name.isTriviallyEmpty() ? id : name);
+    return builder.CreateLoad(builder.getDoubleTy(), gep, name.isTriviallyEmpty() ? id : name);
 }
 
 llvm::Value* ModelDataIRBuilder::createCompStore(const std::string& id,
@@ -434,7 +410,7 @@ llvm::Value* ModelDataIRBuilder::createBoundSpeciesAmtLoad(
         const std::string& id, const llvm::Twine& name)
 {
     Value *gep = createBoundSpeciesAmtGEP(id, name + "_gep");
-    return builder.CreateLoad(gep->getType()->getPointerElementType(), gep, name);
+    return builder.CreateLoad(builder.getDoubleTy(), gep, name);
 }
 
 llvm::Value* ModelDataIRBuilder::createBoundSpeciesAmtStore(
@@ -494,14 +470,14 @@ llvm::Value* ModelDataIRBuilder::createInitFloatSpeciesAmtLoad(
         const std::string& id, const llvm::Twine& name)
 {
     Value *gep = createInitFloatSpeciesAmtGEP(id);
-    return builder.CreateLoad(gep->getType()->getPointerElementType(), gep, name);
+    return builder.CreateLoad(builder.getDoubleTy(), gep, name);
 }
 
 llvm::Value* ModelDataIRBuilder::createInitBoundarySpeciesAmtLoad(
     const std::string& id, const llvm::Twine& name)
 {
     Value* gep = createInitBoundarySpeciesAmtGEP(id);
-    return builder.CreateLoad(gep->getType()->getPointerElementType(), gep, name);
+    return builder.CreateLoad(builder.getDoubleTy(), gep, name);
 }
 
 llvm::Value* ModelDataIRBuilder::createInitFloatSpeciesAmtStore(
@@ -532,7 +508,7 @@ llvm::Value* ModelDataIRBuilder::createInitCompLoad(const std::string& id,
         const llvm::Twine& name)
 {
     Value *gep = createInitCompGEP(id, name);
-    return builder.CreateLoad(gep->getType()->getPointerElementType(), gep, name);
+    return builder.CreateLoad(builder.getDoubleTy(), gep, name);
 }
 
 llvm::Value* ModelDataIRBuilder::createInitCompStore(const std::string& id,
@@ -556,7 +532,7 @@ llvm::Value* ModelDataIRBuilder::createInitGlobalParamLoad(
         const std::string& id, const llvm::Twine& name)
 {
     Value *gep = createInitGlobalParamGEP(id, name);
-    return builder.CreateLoad(gep->getType()->getPointerElementType(), gep, name);
+    return builder.CreateLoad(builder.getDoubleTy(), gep, name);
 }
 
 llvm::Value* ModelDataIRBuilder::createInitGlobalParamStore(
@@ -585,7 +561,7 @@ llvm::Value* ModelDataIRBuilder::createStoichiometryStore(uint row, uint col,
 {
     LLVMContext &context = builder.getContext();
     Value *stoichEP = createGEP(Stoichiometry);
-    Value *stoich = builder.CreateLoad(stoichEP->getType()->getPointerElementType(), stoichEP, "stoichiometry");
+    Value *stoich = builder.CreateLoad(builder.getPtrTy(), stoichEP, "stoichiometry");
     Value *rowVal = ConstantInt::get(Type::getInt32Ty(context), row, true);
     Value *colVal = ConstantInt::get(Type::getInt32Ty(context), col, true);
     return createCSRMatrixSetNZ(builder, stoich, rowVal, colVal, value, name);
@@ -596,7 +572,7 @@ llvm::Value* ModelDataIRBuilder::createStoichiometryLoad(uint row, uint col,
 {
     LLVMContext &context = builder.getContext();
     Value *stoichEP = createGEP(Stoichiometry);
-    Value *stoich = builder.CreateLoad(stoichEP->getType()->getPointerElementType(), stoichEP, "stoichiometry");
+    Value *stoich = builder.CreateLoad(builder.getPtrTy(), stoichEP, "stoichiometry");
     Value *rowVal = ConstantInt::get(Type::getInt32Ty(context), row, true);
     Value *colVal = ConstantInt::get(Type::getInt32Ty(context), col, true);
     return createCSRMatrixGetNZ(builder, stoich, rowVal, colVal, name);
@@ -605,7 +581,7 @@ llvm::Value* ModelDataIRBuilder::createStoichiometryLoad(uint row, uint col,
 llvm::Value *ModelDataIRBuilder::createRandomLoad()
 {
     Value *randomEP = createGEP(RandomPtr);
-    Value *randomPtr = builder.CreateLoad(randomEP->getType()->getPointerElementType(), randomEP, "randomPtr");
+    Value *randomPtr = builder.CreateLoad(builder.getPtrTy(), randomEP, "randomPtr");
     return randomPtr;
 }
 
@@ -613,32 +589,24 @@ llvm::Value *ModelDataIRBuilder::createRandomLoad()
 void ModelDataIRBuilder::validateStruct(llvm::Value* s,
         const char* funcName)
 {
-    PointerType *pointerType = dyn_cast<PointerType>(s->getType());
-
-    // get the type the pointer refrerences
-    Type *type = pointerType ? pointerType->getElementType() : s->getType();
-
-    StructType *structType = dyn_cast<StructType>(type);
-
-    if (structType)
+    if (s->getType()->isPointerTy() && modelDataStructType)
     {
-        if (structType->getName().compare(LLVMModelDataName) == 0)
-        {
-            return;
-        }
+        return;
     }
+
     std::string str;
     raw_string_ostream err(str);
-    err << "error in " << funcName << ", " << "Invalid argument type, expected "
+    err << "error in " << funcName << ", " << "Invalid argument type, expected a pointer to "
             << LLVMModelDataName << ", but received ";
-    type->print(err);
+    s->getType()->print(err);
     throw LLVMException(err.str());
 }
+
 
 llvm::StructType *ModelDataIRBuilder::createModelDataStructType(llvm::Module *module,
         llvm::ExecutionEngine *engine, LLVMModelDataSymbols const& symbols)
 {
-    StructType *structType = getTypeByName(module, LLVMModelDataName);
+    StructType *structType = StructType::getTypeByName(module->getContext(), LLVMModelDataName);
 
     if (!structType)
     {
@@ -661,17 +629,17 @@ llvm::StructType *ModelDataIRBuilder::createModelDataStructType(llvm::Module *mo
         LLVMContext &context = module->getContext();
 
         Type *csrSparseType = getCSRSparseStructType(module, engine);
-        Type *csrSparsePtrType = csrSparseType->getPointerTo();
+        Type *csrSparsePtrType = PointerType::getUnqual(context);
 
         Type *int32Type = Type::getInt32Ty(context);
         Type *doubleType = Type::getDoubleTy(context);
-        Type *doublePtrType = Type::getDoublePtrTy(context);
+        Type *doublePtrType = PointerType::getUnqual(context);
 
         // LLVM does not appear to have a true void ptr, so just use a pointer
         // to a byte, pointers are all the same size anyway.
         // used for the LLVMModelData::random which is not accessed by
         // generated llvm code anyway.
-        Type *voidPtrType = Type::getInt8PtrTy(context);
+        Type *voidPtrType = PointerType::getUnqual(context);
 
         std::vector<Type*> elements;
 
@@ -694,6 +662,7 @@ llvm::StructType *ModelDataIRBuilder::createModelDataStructType(llvm::Module *mo
         elements.push_back(voidPtrType);      // 14     void*                    random;
         elements.push_back(int32Type);        // 15     int                      numEvents;
         elements.push_back(int32Type);        // 16     int                      numPiecewiseTriggers;
+        elements.push_back(int32Type);        // 16a    int                      numBooleanLeaves;
         elements.push_back(int32Type);        // 17     int                      stateVectorSize;
         elements.push_back(doublePtrType);    // 18     double*                  stateVector;
         elements.push_back(doublePtrType);    // 19     double*                  stateVectorRate;
@@ -738,7 +707,7 @@ llvm::StructType *ModelDataIRBuilder::createModelDataStructType(llvm::Module *mo
         structType = StructType::create(context, elements, LLVMModelDataName);
 
         // make sure we can get the struct in the future
-        assert(getTypeByName(module, LLVMModelDataName) &&
+        assert(StructType::getTypeByName(module->getContext(), LLVMModelDataName) &&
                 "Could not get LLVMModelData struct from llvm module after creating it");
     }
     return structType;
@@ -746,7 +715,7 @@ llvm::StructType *ModelDataIRBuilder::createModelDataStructType(llvm::Module *mo
 
 llvm::StructType *ModelDataIRBuilder::getStructType(llvm::Module *module)
 {
-    StructType *structType = getTypeByName(module, LLVMModelDataName);
+    StructType *structType = StructType::getTypeByName(module->getContext(), LLVMModelDataName);
 
     if (structType == 0)
     {
@@ -807,7 +776,7 @@ void LLVMModelDataIRBuilderTesting::createAccessors(Module *module)
     {
         LLVMContext &context = module->getContext();
         StructType *structType = ModelDataIRBuilder::getStructType(module);
-        std::vector<Type*> getArgTypes(1, PointerType::get(structType, 0));
+        std::vector<Type*> getArgTypes(1, PointerType::getUnqual(context));
         FunctionType *getFuncType = FunctionType::get(Type::getInt32Ty(context),
                 getArgTypes, false);
         getSizeFunc = Function::Create(getFuncType, Function::ExternalLinkage,
@@ -828,7 +797,7 @@ void LLVMModelDataIRBuilderTesting::createAccessors(Module *module)
 
         Value *gep = mdbuilder.createGEP(Size);
 
-        Value *getRet = builder.CreateLoad(gep->getType()->getPointerElementType(), gep);
+        Value *getRet = builder.CreateLoad(builder.getInt32Ty(), gep);
 
         builder.CreateRet(getRet);
 
@@ -869,7 +838,7 @@ std::pair<Function*, Function*> LLVMModelDataIRBuilderTesting::createFloatingSpe
     {
         LLVMContext &context = module->getContext();
         StructType *structType = ModelDataIRBuilder::getStructType(module);
-        std::vector<Type*> getArgTypes(1, PointerType::get(structType, 0));
+        std::vector<Type*> getArgTypes(1, PointerType::getUnqual(context));
         FunctionType *getFuncType = FunctionType::get(
                 Type::getDoubleTy(context), getArgTypes, false);
         result.first = Function::Create(getFuncType, Function::ExternalLinkage,
@@ -900,7 +869,7 @@ std::pair<Function*, Function*> LLVMModelDataIRBuilderTesting::createFloatingSpe
         //result.first->dump();
 
         std::vector<Type*> setArgTypes;
-        setArgTypes.push_back(PointerType::get(structType, 0));
+        setArgTypes.push_back(PointerType::getUnqual(context));
         setArgTypes.push_back(Type::getDoubleTy(context));
         FunctionType *setFuncType = FunctionType::get(Type::getVoidTy(context),
                 setArgTypes, false);

@@ -2,6 +2,20 @@
 // Module Name
 %module(directors="1", docstring="The RoadRunner SBML Simulation Engine, (c) 2009-2014 Andy Somogyi and Herbert Sauro","threads"=1) roadrunner
 
+// Python type hints for the roadrunner.pyi stub that SWIG writes (-pyi).
+%include "roadrunner_typing.i"
+
+// Keep windows.h from defining min and max macros, which break the C++ headers.
+%begin %{
+#if defined(_WIN32) && !defined(NOMINMAX)
+#define NOMINMAX
+#endif
+
+// Let numpy scalars and arrays (np.int64, np.float32, integer arrays, ...) convert to C int,
+// double and std::vector<double> arguments. Strings and non-integral floats for ints are still rejected.
+#define SWIG_PYTHON_CAST_MODE
+%}
+
 // most methods should leave the GIL locked, no point to extra overhead
 // for fast methods. Only Roadrunner with long methods like simulate
 // and load release the GIL.
@@ -20,13 +34,6 @@
 
 
 %{
-    #define SWIG_FILE_WITH_INIT
-    // see discussion on import array,
-    // https://numpy.org/doc/stable/reference/c-api/array.html#importing-the-api
-    #define PY_ARRAY_UNIQUE_SYMBOL RoadRunner_ARRAY_API
-    //Can't require new wrappers on MacOS 10.9
-    //#define NPY_NO_DEPRECATED_API NPY_1_7_API_VERSION
-    #include <numpy/arrayobject.h>
     #ifdef _MSC_VER
     #pragma warning(disable: 26812)
     #pragma warning(disable: 26451)
@@ -117,11 +124,6 @@
 
     using namespace rr;
 
-#define VERIFY_PYARRAY(p) { \
-    assert(p && "PyArray is NULL"); \
-    assert((PyArray_NBYTES(p) > 0 ? PyArray_ISCARRAY(p) : true) &&  "PyArray must be C format"); \
-}
-
     class DictionaryHolder {
     public:
         rr::Dictionary* dict;
@@ -153,6 +155,10 @@
 
 // correct mapping of unsigned integers
 %include "rr_stdint.i"
+
+// rrOSSpecifics.h defines uint, but SWIG does not read it. Without this SWIG treats uint as an
+// opaque type and its parameters reject Python ints.
+typedef unsigned int uint;
 
 // all the documentation goes here.
 %include "rr_docstrings.txt"
@@ -199,6 +205,9 @@
     // %typemap(out) ls::DoubleMatrix
     const ls::DoubleMatrix* mat = &($1);
     $result = doublematrix_to_py(mat, false, true);
+    if (!$result) {
+        SWIG_fail;
+    }
 }
 
 
@@ -210,6 +219,9 @@
     // %typemap(out) const ls::DoubleMatrix*
     const ls::DoubleMatrix* mat = ($1);
     $result = doublematrix_to_py(mat, false, false);
+    if (!$result) {
+        SWIG_fail;
+    }
 }
 
 %apply const ls::DoubleMatrix* {ls::DoubleMatrix*, DoubleMatrix*, const DoubleMatrix* };
@@ -223,6 +235,9 @@
     // marker for rrDoubleMatrix typemap. Look for me in TestModelFactoryPYTHON_wrap.cxx
     const rr::Matrix<double>* mat = &($1);
     $result = rrDoubleMatrix_to_py(mat, true);
+    if (!$result) {
+        SWIG_fail;
+    }
 }
 
 %apply rr::Matrix<double> {
@@ -245,60 +260,36 @@
     PyObject* colnames = matrix3DtoNumpy.convertColNames();
     PyObject* rownames = matrix3DtoNumpy.convertRowNames();
 
+    if (!idx || !npArray3D || !rownames || !colnames) {
+        Py_XDECREF(idx);
+        Py_XDECREF(npArray3D);
+        Py_XDECREF(rownames);
+        Py_XDECREF(colnames);
+        SWIG_fail;
+    }
+
     $result = PyTuple_Pack(4, idx, npArray3D, rownames, colnames);
+    Py_DECREF(idx);
+    Py_DECREF(npArray3D);
+    Py_DECREF(rownames);
+    Py_DECREF(colnames);
 }
 
 
 /* Convert from C --> Python */
 %typemap(out) std::vector<double> {
-
-    size_t len = $1.size();
-    npy_intp dims[1] = {static_cast<npy_intp>(len)};
-
-    PyObject *array = PyArray_SimpleNew(1, dims, NPY_DOUBLE);
-//    VERIFY_PYARRAY(array);
-
-    if (!array) {
-        // TODO error handling.
-        return 0;
+    $result = rr::doubles_to_py($1.data(), $1.size());
+    if (!$result) {
+        SWIG_fail;
     }
-
-    double *data = (double*)PyArray_DATA((PyArrayObject*)array);
-
-    const std::vector<double>& vec = $1;
-
-    memcpy(data, &vec[0], sizeof(double)*len);
-
-    $result  = array;
 }
-
-%typedef ls::Complex std::complex<double>;
 
 /* Convert from C --> Python */
 %typemap(out) std::vector<std::complex<double>> {
-
-    typedef std::complex<double> cpx;
-
-    const std::vector<cpx>& vec = $1;
-
-    bool iscpx = false;
-
-    size_t len = $1.size();
-    npy_intp dims[1] = {static_cast<npy_intp>(len)};
-
-    PyObject *array = PyArray_SimpleNew(1, dims, NPY_COMPLEX128);
-    //VERIFY_PYARRAY(array);
-
-    if (!array) {
-        // TODO error handling.
-        return 0;
+    $result = rr::complexes_to_py($1.data(), $1.size());
+    if (!$result) {
+        SWIG_fail;
     }
-
-    cpx *data = (cpx*)PyArray_DATA((PyArrayObject*)array);
-
-    memcpy(data, &vec[0], sizeof(std::complex<double>)*len);
-
-    $result  = array;
 }
 
 
@@ -367,17 +358,19 @@
 %typemap(out) std::unordered_map< std::string, rr::Setting> {
     // I'm a marker for %typemap(out) std::unordered_map< std::string, rr::Setting>
     // Look me up in the swig generated wrapper cxx file to
-    // make sure this typemap is being properly applied
-    $result = PyDict_New();
-    if (!$result){
-        std::cerr << "Could not create Python Dict" << std::endl;
+    // make sure this typemap is being properly applied.
+    // A map returned by value is held in a SwigValueWrapper, which converts to a reference.
+    $result = rr::settingsMap_to_py(static_cast<const std::unordered_map<std::string, rr::Setting>&>($1));
+    if (!$result) {
+        SWIG_fail;
     }
+}
 
-    for (const auto& item: *$1){
-        int err = PyDict_SetItem($result, PyUnicode_FromString(item.first.c_str()), Variant_to_py(item.second));
-        if (err < 0){
-            std::cout << "Could not create item in Python Dict" << std::endl;
-        }
+%typemap(out) std::unordered_map< std::string, rr::Setting>& {
+    // I'm a marker for %typemap(out) std::unordered_map< std::string, rr::Setting>&
+    $result = rr::settingsMap_to_py(*$1);
+    if (!$result) {
+        SWIG_fail;
     }
 }
 
@@ -390,11 +383,13 @@
 %apply std::unordered_map< std::string, rr::Setting>{
     std::unordered_map< std::string,rr::Setting,std::hash< std::string >,std::equal_to< std::string >,std::allocator< std::pair< std::string const,rr::Setting > > >,   // with rr::,       no reference
     std::unordered_map< std::string,Setting,std::hash< std::string >,std::equal_to< std::string >,std::allocator< std::pair< std::string const,Setting > > >,           // no rr::          no reference
-     std::unordered_map< std::string,rr::Setting,std::hash< std::string >,std::equal_to< std::string >,std::allocator< std::pair< std::string const,rr::Setting > > > &, // with rr::        reference
-     std::unordered_map< std::string,Setting,std::hash< std::string >,std::equal_to< std::string >,std::allocator< std::pair< std::string const,Setting > > > &, // without rr::     reference
-
     const std::unordered_map< std::string,rr::Setting,std::hash< std::string >,std::equal_to< std::string >,std::allocator< std::pair< std::string const,rr::Setting > > >,   // with rr::,       no reference
     const std::unordered_map< std::string,Setting,std::hash< std::string >,std::equal_to< std::string >,std::allocator< std::pair< std::string const,Setting > > >          // no rr::          no reference
+};
+
+%apply std::unordered_map< std::string, rr::Setting>&{
+     std::unordered_map< std::string,rr::Setting,std::hash< std::string >,std::equal_to< std::string >,std::allocator< std::pair< std::string const,rr::Setting > > > &, // with rr::        reference
+     std::unordered_map< std::string,Setting,std::hash< std::string >,std::equal_to< std::string >,std::allocator< std::pair< std::string const,Setting > > > & // without rr::     reference
     // note: it seems that this typemap cannot be applied to constant references,
 
     // const std::unordered_map< std::string,rr::Setting,std::hash< std::string >,std::equal_to< std::string >,std::allocator< std::pair< std::string const,rr::Setting > > > &, // with rr::        reference
@@ -566,22 +561,6 @@
 //    $result = std::unique_ptr<rr::RoadRunner>($input);
 //}
 
-%include "numpy.i"
-
-/**
- * C extension modules must import_array before
- * the numpy C api can be used.
- *
- * https://numpy.org/doc/stable/user/c-info.how-to-extend.html
- */
-%init %{
-// see https://docs.scipy.org/doc/numpy-1.10.1/reference/c-api.array.html#importing-the-api
-import_array();
-
-/*@param m is defined by a call to PyModuleInit from swig*/
-rr::pyutil_init(m);
-%}
-
 %{
 
 
@@ -614,6 +593,9 @@ size_t sigtrap();
 
 %{
 
+typedef PyObject* rr_FloatArray;
+typedef PyObject* rr_StrList;
+
 typedef int (rr::ExecutableModel::*getValuesPtr)(size_t, int const*, double*);
 typedef string (ExecutableModel::*getNamePtr)(int);
 typedef int (ExecutableModel::*getNumPtr)();
@@ -626,21 +608,17 @@ static PyObject* _ExecutableModel_getValues(rr::ExecutableModel *self, getValues
         indx = 0;
     }
 
-    npy_intp dims[1] = {static_cast<npy_intp>(len)};
-    PyObject *array = PyArray_SimpleNew(1, dims, NPY_DOUBLE);
-//    VERIFY_PYARRAY(array);
-
-    if (!array) {
-        // TODO error handling.
+    PyObject *buffer = PyByteArray_FromStringAndSize(nullptr, (Py_ssize_t) (len * sizeof(double)));
+    if (!buffer) {
         return 0;
     }
 
-    double *data = (double*)PyArray_DATA((PyArrayObject*)array);
+    double *data = reinterpret_cast<double *>(PyByteArray_AsString(buffer));
 
     (self->*func)(len, indx, data);
 
     // TODO check result
-    return array;
+    return rr::buffer_to_array(buffer, "float64", {(Py_ssize_t) len});
 }
 
 
@@ -679,13 +657,32 @@ PyObject *Integrator_NewPythonObj(rr::Integrator* i) {
 %}
 
 
-%apply (int DIM1, int* IN_ARRAY1) {(size_t len, int const *indx)};
+/**
+ * Pass a Python sequence (list, tuple or numpy array) as a (length, pointer) argument pair.
+ * The values are copied into a temporary vector for the duration of the call.
+ */
+%define %rr_sequence_typemaps(LENGTH, TYPE, POINTER, ELEMENT, CONVERT, PRECEDENCE)
+%typemap(in) (size_t LENGTH, TYPE POINTER) (std::vector<ELEMENT> sequence) {
+    if (!rr::CONVERT($input, sequence)) {
+        SWIG_fail;
+    }
+    $1 = sequence.size();
+    $2 = sequence.data();
+}
 
-%apply (int DIM1, double* IN_ARRAY1) {(size_t len, double const *values)};
+%typecheck(PRECEDENCE) (size_t LENGTH, TYPE POINTER) {
+    $1 = PySequence_Check($input) && !PyUnicode_Check($input);
+}
+%enddef
+
+%rr_sequence_typemaps(len, int const *, indx, int, py_to_ints, SWIG_TYPECHECK_INT32_ARRAY)
+
+%rr_sequence_typemaps(len, double const *, values, double, py_to_doubles, SWIG_TYPECHECK_DOUBLE_ARRAY)
 
 // typemap for the set***Values methods
-%apply (int DIM1, int* IN_ARRAY1) {(size_t leni, int const* indx)};
-%apply (int DIM1, double* IN_ARRAY1) {(size_t lenv, const  double* values)};
+%rr_sequence_typemaps(leni, int const *, indx, int, py_to_ints, SWIG_TYPECHECK_INT32_ARRAY)
+
+%rr_sequence_typemaps(lenv, const double *, values, double, py_to_doubles, SWIG_TYPECHECK_DOUBLE_ARRAY)
 
 %apply int { size_t }
 
@@ -869,6 +866,8 @@ PyObject *Integrator_NewPythonObj(rr::Integrator* i) {
 %ignore rr::RoadRunner::simulate;
 
 %rename (_load) rr::RoadRunner::load;
+%rename (_loadState) rr::RoadRunner::loadState;
+%rename (_loadStateS) rr::RoadRunner::loadStateS;
 %rename (_getValue) rr::RoadRunner::getValue;
 
 %ignore rr::Config::getInt;
@@ -1017,6 +1016,7 @@ PyObject *Integrator_NewPythonObj(rr::Integrator* i) {
 %ignore rr::ExecutableModel::evalEventRoots;
 %ignore rr::ExecutableModel::getNextPendingEventTime;
 %ignore rr::ExecutableModel::getPendingEventSize;
+%ignore rr::ExecutableModel::eventAssignmentDue;
 %ignore rr::ExecutableModel::resetEvents;
 %ignore rr::ExecutableModel::saveState;
 
@@ -1090,6 +1090,9 @@ PyObject *Integrator_NewPythonObj(rr::Integrator* i) {
 %ignore rr::FFSRootFcn;
 %ignore rr::cvodeDyDtFcn;
 %ignore rr::cvodeEventAndPiecewiseRootFcn;
+%ignore rr::cvodeJacFcn;
+%ignore rr::ExecutableModel::getStateVectorJacobianDQ;
+%ignore rr::ExecutableModel::getStateVectorJacobianPattern;
 
 
 //Later versions of SWIG found these functions that don't need to be wrapped:
@@ -1097,6 +1100,7 @@ PyObject *Integrator_NewPythonObj(rr::Integrator* i) {
 %ignore rr::FFSRootFcn;
 %ignore rr::cvodeDyDtFcn;
 %ignore rr::cvodeEventAndPiecewiseRootFcn;
+%ignore rr::cvodeJacFcn;
 
 // Warning 389: operator[] ignored (consider using %extend)
 // Warning 401: Nothing known about base class 'Configurable'. Ignored.
@@ -1119,6 +1123,7 @@ namespace std { class ostream{}; }
  */
 %newobject rr::ExecutableModelFactory::createModel;
 
+%warnfilter(476) rr::BasicDictionary::BasicDictionary;
 %include <Dictionary.h>
 %include <rrRoadRunnerOptions.h>
 %include <rrCompiler.h>
@@ -1145,6 +1150,8 @@ namespace std { class ostream{}; }
  */
 %include <Solver.h>
 %feature("director") Solver;
+%ignore rr::Integrator::WorkCounters;
+%ignore rr::Integrator::workCounters;
 %include <Integrator.h>
 %include <SteadyStateSolver.h>
 %include <SensitivitySolver.h>
@@ -1210,37 +1217,20 @@ namespace std { class ostream{}; }
         {
             const std::string& id  = *i;
             PyObject* pyStr = PyUnicode_FromString(id.c_str());
-            PyList_SET_ITEM(pyList, j++, pyStr);
+            PyList_SetItem(pyList, j++, pyStr);
         }
 
         return pyList;
     }
 
     void _setSimulateOptionsTimes(rr::SimulateOptions* opt, PyObject* list) {
-        // Verify that input is a list
-        if (!PyList_Check(list)) {
-            PyErr_Format(PyExc_TypeError, "The argument must be of list or subtype of list.");
+        // Accepts any sequence of numbers (list, tuple, numpy array).
+        std::vector<double> newTimes;
+        if (!rr::py_to_doubles(list, newTimes)) {
             return;
         }
-        std::vector<double> newTimes;
-        for (unsigned int j = 0; j < PyList_Size(list); ++j) {
-            PyObject* pval = PyList_GetItem(list, j);
-            double val;
-            // Verify that pval is a number
-            if (PyFloat_Check(pval)) {
-                val = PyFloat_AsDouble(pval);
-            }
-            else if (PyArray_IsIntegerScalar(pval)) {
-                val = PyLong_AsLong(pval);
-            }
-            else {
-                PyErr_Format(PyExc_TypeError, "The entries in the list must be numbers.");
-                return;
-            }
-            newTimes.push_back(val);
-        }
         opt->setTimes(newTimes);
-     }
+    }
 
     /**
      * returns the SelectionRecord vector python list of strings.
@@ -1259,7 +1249,7 @@ namespace std { class ostream{}; }
             std::string str = i->to_string();
 
             PyObject *pystr = PyUnicode_FromString(str.c_str());
-            PyList_SET_ITEM(pysel, j++, pystr);
+            PyList_SetItem(pysel, j++, pystr);
         }
 
         return pysel;
@@ -1282,7 +1272,7 @@ namespace std { class ostream{}; }
             std::string str = i->to_string();
 
             PyObject *pystr = PyUnicode_FromString(str.c_str());
-            PyList_SET_ITEM(pysel, j++, pystr);
+            PyList_SetItem(pysel, j++, pystr);
         }
 
         return pysel;
@@ -1292,10 +1282,23 @@ namespace std { class ostream{}; }
 
    %pythoncode %{
         def __getattr__(self, name):
+            props = self.__dict__.get("_dynamicProperties")
+            if props is not None and name in props:
+                return self.getModel()[props[name]]
             if name != "this" and name in self._getIds(_roadrunner.SelectionRecord_ALL):
                 return self[name]
             else:
                 raise AttributeError(name)
+
+        def __setattr__(self, name, value):
+            props = self.__dict__.get("_dynamicProperties")
+            if props is not None and name in props:
+                self.getModel()[props[name]] = value
+            else:
+                object.__setattr__(self, name, value)
+
+        def __dir__(self):
+            return sorted(set(object.__dir__(self)) | set(self.__dict__.get("_dynamicProperties", ())))
 
         def getValue(self, *args):
             import re
@@ -1339,10 +1342,9 @@ namespace std { class ostream{}; }
               The model is not regenerated or recompiled; only the generators are reseeded.  If
               resetModel is True (the default), the model is then also reset with
               reset(SelectionRecord.ALL) (the same as resetToOrigin()), which restarts the simulation
-              at time 0 and evaluates all the initial assignments again, so values drawn when the
+              at time 0 and evaluates all the initial assignments again, so values drawn from a distribution when the
               model was loaded (for example an initial assignment that uses a distribution function)
-              are drawn again with the new seed.  That reset also discards any init() values that
-              were changed, and the current values.  With resetModel=False the current and initial
+              are drawn again with the new seed.  With resetModel=False the current and initial
               values and the current time stay as they are, and values already drawn are not drawn
               again.  To seed the very first draw, set Config.RANDOM_SEED before creating the
               RoadRunner.
@@ -1372,58 +1374,42 @@ namespace std { class ostream{}; }
         model = property(_getModel)
         integrator = property(getIntegrator, setIntegrator)
 
-        # static list of properties added to the RoadRunner class object
-        _properties = []
-
         def _makeProperties(self):
             """creates dynamic properties for model components, like floating species
             concentrations or amounts etc.
+
+            The properties are kept per instance and resolved by __getattr__ and
+            __setattr__. Ids that match an attribute of the RoadRunner class are skipped
+            and remain reachable as r["id"].
             """
-            #global _properties
+            props = {}
+            self.__dict__["_dynamicProperties"] = props
 
-            # always clear the old properties
-            for s in self._properties:
-                if hasattr(RoadRunner, s):
-                    delattr(RoadRunner, s)
-
-            # properties now empty
-            RoadRunner._properties = []
-
-            # check if we should make new properties
             if Config.getValue(Config.ROADRUNNER_DISABLE_PYTHON_DYNAMIC_PROPERTIES):
                 return
 
             # can't make properties without a model.
-            if self.getModel() is None:
+            model = self.getModel()
+            if model is None:
                 return
 
-            def makeProperty(name, sel):
-                prop = property(
-                        lambda self: self.getModel().__getitem__(sel),
-                        lambda self, val: self.getModel().__setitem__(sel, val)
-                )
-                setattr(RoadRunner, name, prop)
-                RoadRunner._properties.append(name)
-
-            model = self.getModel()
-            for s in model.getFloatingSpeciesIds():
-                makeProperty(s, "[" + s + "]")  # concentrations for backwards compatibility
-                makeProperty(s + "_conc", "[" + s + "]")  # concentrations
-                makeProperty(s + "_amt", s)     # amounts
-
-
-            for s in model.getBoundarySpeciesIds():
-                makeProperty(s, "[" + s + "]")  # concentrations for backwards compatibility
-                makeProperty(s + "_conc", "[" + s + "]")  # concentrations
-                makeProperty(s + "_amt", s)     # amounts
-
+            for s in model.getFloatingSpeciesIds() + model.getBoundarySpeciesIds():
+                props[s] = "[" + s + "]"  # concentrations for backwards compatibility
+                props[s + "_conc"] = "[" + s + "]"  # concentrations
+                props[s + "_amt"] = s  # amounts
 
             for s in model.getGlobalParameterIds() + model.getCompartmentIds() + model.getReactionIds() + model.getConservedMoietyIds():
-                makeProperty(s, s)
+                props[s] = s
 
             for s in model.getStoichiometryIds():
                 if "(" not in s:
-                    makeProperty(s, s)
+                    props[s] = s
+
+            import warnings
+            for name in [n for n in props if hasattr(RoadRunner, n)]:
+                del props[name]
+                warnings.warn("Model id '{0}' matches an attribute of RoadRunner and is not available as "
+                              "an attribute of the instance, use r['{0}'] instead.".format(name))
 
         def __getstate__(self):
             return self.saveStateS()
@@ -1468,6 +1454,20 @@ namespace std { class ostream{}; }
         def load(self, *args):
             self._load(*args)
             RoadRunner._makeProperties(self)
+
+        def loadState(self, filename):
+            """Load a state saved with saveState from a file, replacing the current model."""
+            try:
+                self._loadState(filename)
+            finally:
+                RoadRunner._makeProperties(self)
+
+        def loadStateS(self, state):
+            """Load a state saved with saveStateS, replacing the current model."""
+            try:
+                self._loadStateS(state)
+            finally:
+                RoadRunner._makeProperties(self)
 
         def keys(self, types=_roadrunner.SelectionRecord_ALL):
             return self.getIds(types)
@@ -1555,19 +1555,21 @@ namespace std { class ostream{}; }
 
             '''
 
+            import collections
+            import sys
+            import warnings
+            import numpy as np
+
             # fix issue #401 - this will check if a list was positioned at 3rd position. This allows users to
             # omit positional arguement points. This is un-Pythonic, but implemented for the sake of novice users.
-            if type(points) == list:
+            if isinstance(points, (list, tuple, np.ndarray)):
                 selections = points
                 points = None
 
             # check for errors
-            import collections
-            import sys
-            import warnings
             if selections is not None:
-                # check that selections is a sequence
-                if not isinstance(selections, collections.abc.Sequence):
+                # check that selections is a sequence (lists, tuples and numpy arrays are all fine)
+                if not isinstance(selections, (collections.abc.Sequence, np.ndarray)):
                     raise ValueError('Expected a sequence type for selections')
 
                 # check that selections contains only strings
@@ -1626,7 +1628,7 @@ namespace std { class ostream{}; }
 
 
             if selections is not None:
-                self.timeCourseSelections = selections
+                self.timeCourseSelections = list(selections)
 
             if times is not None:
                 if start is not None or end is not None or points is not None or steps is not None:
@@ -1913,8 +1915,8 @@ namespace std { class ostream{}; }
         def resetToOrigin(self):
             """ Reset model to state when first loaded.
 
-            This resets the model back to the state when it was FIRST loaded,
-            this includes all init() and parameters such as k1 etc.
+            This resets the entire model back to the state when it was FIRST loaded, plus any changes to the initial state set on the roadrunner object itself (i.e. rr.setValue('init(x)'), as opposed to rr.model.setValue('init(x)')).
+            This includes all init() and parameters such as k1 etc.
 
             identical to:
                 r.reset(SelectionRecord.ALL)
@@ -1922,9 +1924,9 @@ namespace std { class ostream{}; }
             self.reset(SelectionRecord.ALL)
 
         def resetAll(self):
-            """ Reset all model variables to CURRENT init(X) values.
+            """ Reset all model variables to the model's copy of all init(X) values.
 
-            This resets all variables and parameters in the model (S1, S2, k1, etc.) to the CURRENT init(X) values.
+            This resets all species, parameters, compartments, and stoichiometries in the model (S1, S2, k1, etc.) to the model's copy of the init(X) values.
             """
             self.reset(SelectionRecord.TIME |
                        SelectionRecord.RATE |
@@ -1935,9 +1937,9 @@ namespace std { class ostream{}; }
                        SelectionRecord.STOICHIOMETRY)
 
         def resetParameter(self):
-            """ Reset parameters to CURRENT init(X) values.
+            """ Reset parameters to the model's copy of the init(X) values.
 
-            This resets all parameters to the CURRENT init(X) values.
+            This resets all global parameters to the model's copy of the init(X) values.
             """
             self.reset(SelectionRecord.GLOBAL_PARAMETER)
 
@@ -2199,31 +2201,16 @@ namespace std { class ostream{}; }
         size_t size = t.size();
         PyObject *pyList = PyList_New(size);
         for (size_t j = 0; j < size; ++j) {
-            PyList_SET_ITEM(pyList, j, PyFloat_FromDouble(t[j]));
+            PyList_SetItem(pyList, j, PyFloat_FromDouble(t[j]));
         }
         return pyList;
     }
 
     void _setTimes(PyObject* list) {
-        if (!PyList_Check(list)) {
-            PyErr_Format(PyExc_TypeError, "The argument must be of list or subtype of list.");
-            return;
-        }
+        // Accepts any sequence of numbers (list, tuple, numpy array).
         std::vector<double> newTimes;
-        for (unsigned int j = 0; j < PyList_Size(list); ++j) {
-            PyObject* pval = PyList_GetItem(list, j);
-            double val;
-            if (PyFloat_Check(pval)) {
-                val = PyFloat_AsDouble(pval);
-            }
-            else if (PyArray_IsIntegerScalar(pval)) {
-                val = PyLong_AsLong(pval);
-            }
-            else {
-                PyErr_Format(PyExc_TypeError, "The entries in the list must be numbers.");
-                return;
-            }
-            newTimes.push_back(val);
+        if (!rr::py_to_doubles(list, newTimes)) {
+            return;
         }
         ($self)->setTimes(newTimes);
     }
@@ -2404,14 +2391,25 @@ namespace std { class ostream{}; }
 
 
 
+/**
+ * Return types of the ExecutableModel getters that build their Python object directly.
+ * SWIG passes the object through, and the pytyping typemaps in roadrunner_typing.i
+ * name the result type: a numpy float64 array and a list of str.
+ */
+typedef PyObject* rr_FloatArray;
+typedef PyObject* rr_StrList;
+%typemap(out) rr_FloatArray, rr_StrList {
+    $result = $1;
+}
+
 %extend rr::ExecutableModel
 {
 
     /**
      * creates a function signature of
-     * SWIGINTERN PyObject *rr_ExecutableModel_getIds(rr::ExecutableModel *self,int types);
+     * SWIGINTERN rr_StrList rr_ExecutableModel_getIds(rr::ExecutableModel *self,int types);
      */
-    PyObject *getIds(int types) {
+    rr_StrList getIds(int types) {
         std::list<std::string> ids;
 
         ($self)->getIds(types, ids);
@@ -2426,7 +2424,7 @@ namespace std { class ostream{}; }
         {
             const std::string& id  = *i;
             PyObject* pyStr = PyUnicode_FromString(id.c_str());
-            PyList_SET_ITEM(pyList, j++, pyStr);
+            PyList_SetItem(pyList, j++, pyStr);
         }
 
         return pyList;
@@ -2434,9 +2432,9 @@ namespace std { class ostream{}; }
 
     /**
      * creates a function signature of
-     * SWIGINTERN PyObject *rr_ExecutableModel_getEventIds(rr::ExecutableModel *self);
+     * SWIGINTERN rr_StrList rr_ExecutableModel_getEventIds(rr::ExecutableModel *self);
      */
-    PyObject *getEventIds() {
+    rr_StrList getEventIds() {
         std::list<std::string> ids;
 
         ($self)->getEventIds(ids);
@@ -2451,7 +2449,7 @@ namespace std { class ostream{}; }
         {
             const std::string& id  = *i;
             PyObject* pyStr = PyUnicode_FromString(id.c_str());
-            PyList_SET_ITEM(pyList, j++, pyStr);
+            PyList_SetItem(pyList, j++, pyStr);
         }
 
         return pyList;
@@ -2461,106 +2459,106 @@ namespace std { class ostream{}; }
      ** get values section
      ***/
 
-    PyObject *getFloatingSpeciesAmounts(size_t len, int const *indx) {
+    rr_FloatArray getFloatingSpeciesAmounts(size_t len, int const *indx) {
         return _ExecutableModel_getValues($self, &rr::ExecutableModel::getFloatingSpeciesAmounts,
                                           &rr::ExecutableModel::getNumFloatingSpecies, len, indx);
     }
 
-    PyObject *getFloatingSpeciesAmounts() {
+    rr_FloatArray getFloatingSpeciesAmounts() {
         return _ExecutableModel_getValues($self, &rr::ExecutableModel::getFloatingSpeciesAmounts,
                                           &rr::ExecutableModel::getNumFloatingSpecies, (size_t)0, (int const*)0);
     }
 
-    PyObject *getFloatingSpeciesConcentrationRates(size_t len, int const *indx) {
+    rr_FloatArray getFloatingSpeciesConcentrationRates(size_t len, int const *indx) {
         return _ExecutableModel_getValues($self, &rr::ExecutableModel::getFloatingSpeciesConcentrationRates,
                                          &rr::ExecutableModel::getNumIndFloatingSpecies,  len, indx);
     }
 
-    PyObject *getFloatingSpeciesConcentrationRates() {
+    rr_FloatArray getFloatingSpeciesConcentrationRates() {
         return _ExecutableModel_getValues($self, &rr::ExecutableModel::getFloatingSpeciesConcentrationRates,
                                           &rr::ExecutableModel::getNumIndFloatingSpecies, (size_t)0, (int const*)0);
     }
 
-    PyObject *getFloatingSpeciesConcentrations(size_t len, int const *indx) {
+    rr_FloatArray getFloatingSpeciesConcentrations(size_t len, int const *indx) {
         return _ExecutableModel_getValues($self, &rr::ExecutableModel::getFloatingSpeciesConcentrations,
                                          &rr::ExecutableModel::getNumFloatingSpecies,  len, indx);
     }
 
-    PyObject *getFloatingSpeciesConcentrations() {
+    rr_FloatArray getFloatingSpeciesConcentrations() {
         return _ExecutableModel_getValues($self, &rr::ExecutableModel::getFloatingSpeciesConcentrations,
                                           &rr::ExecutableModel::getNumFloatingSpecies, (size_t)0, (int const*)0);
     }
 
-    PyObject *getBoundarySpeciesAmounts(size_t len, int const *indx) {
+    rr_FloatArray getBoundarySpeciesAmounts(size_t len, int const *indx) {
         return _ExecutableModel_getValues($self, &rr::ExecutableModel::getBoundarySpeciesAmounts,
                                          &rr::ExecutableModel::getNumBoundarySpecies,  len, indx);
     }
 
-    PyObject *getBoundarySpeciesAmounts() {
+    rr_FloatArray getBoundarySpeciesAmounts() {
         return _ExecutableModel_getValues($self, &rr::ExecutableModel::getBoundarySpeciesAmounts,
                                           &rr::ExecutableModel::getNumBoundarySpecies, (size_t)0, (int const*)0);
     }
 
-    PyObject *getBoundarySpeciesConcentrations(size_t len, int const *indx) {
+    rr_FloatArray getBoundarySpeciesConcentrations(size_t len, int const *indx) {
         return _ExecutableModel_getValues($self, &rr::ExecutableModel::getBoundarySpeciesConcentrations,
                                          &rr::ExecutableModel::getNumBoundarySpecies,  len, indx);
     }
 
-    PyObject *getBoundarySpeciesConcentrations() {
+    rr_FloatArray getBoundarySpeciesConcentrations() {
         return _ExecutableModel_getValues($self, &rr::ExecutableModel::getBoundarySpeciesConcentrations,
                                           &rr::ExecutableModel::getNumBoundarySpecies, (size_t)0, (int const*)0);
     }
-    PyObject *getGlobalParameterValues(size_t len, int const *indx) {
+    rr_FloatArray getGlobalParameterValues(size_t len, int const *indx) {
         return _ExecutableModel_getValues($self, &rr::ExecutableModel::getGlobalParameterValues,
                                          &rr::ExecutableModel::getNumGlobalParameters,  len, indx);
     }
 
-    PyObject *getGlobalParameterValues() {
+    rr_FloatArray getGlobalParameterValues() {
         return _ExecutableModel_getValues($self, &rr::ExecutableModel::getGlobalParameterValues,
                                           &rr::ExecutableModel::getNumGlobalParameters, (size_t)0, (int const*)0);
     }
 
-    PyObject *getCompartmentVolumes(size_t len, int const *indx) {
+    rr_FloatArray getCompartmentVolumes(size_t len, int const *indx) {
         return _ExecutableModel_getValues($self, &rr::ExecutableModel::getCompartmentVolumes,
                                          &rr::ExecutableModel::getNumCompartments,  len, indx);
     }
 
-    PyObject *getCompartmentVolumes() {
+    rr_FloatArray getCompartmentVolumes() {
         return _ExecutableModel_getValues($self, &rr::ExecutableModel::getCompartmentVolumes,
                                           &rr::ExecutableModel::getNumCompartments, (size_t)0, (int const*)0);
     }
 
-    PyObject *getConservedMoietyValues(size_t len, int const *indx) {
+    rr_FloatArray getConservedMoietyValues(size_t len, int const *indx) {
         return _ExecutableModel_getValues($self, &rr::ExecutableModel::getConservedMoietyValues,
                                          &rr::ExecutableModel::getNumConservedMoieties,  len, indx);
     }
 
-    PyObject *getConservedMoietyValues() {
+    rr_FloatArray getConservedMoietyValues() {
         return _ExecutableModel_getValues($self, &rr::ExecutableModel::getConservedMoietyValues,
                                           &rr::ExecutableModel::getNumConservedMoieties, (size_t)0, (int const*)0);
     }
 
-    PyObject *getReactionRates(size_t len, int const *indx) {
+    rr_FloatArray getReactionRates(size_t len, int const *indx) {
         return _ExecutableModel_getValues($self, &rr::ExecutableModel::getReactionRates,
                                          &rr::ExecutableModel::getNumReactions,  len, indx);
     }
 
-    PyObject *getReactionRates() {
+    rr_FloatArray getReactionRates() {
         return _ExecutableModel_getValues($self, &rr::ExecutableModel::getReactionRates,
                                           &rr::ExecutableModel::getNumReactions, (size_t)0, (int const*)0);
     }
 
-    PyObject *getFloatingSpeciesInitConcentrations() {
+    rr_FloatArray getFloatingSpeciesInitConcentrations() {
         return _ExecutableModel_getValues($self, &rr::ExecutableModel::getFloatingSpeciesInitConcentrations,
                                           &rr::ExecutableModel::getNumFloatingSpecies, (size_t)0, (int const*)0);
     }
 
-    PyObject *getFloatingSpeciesInitAmounts() {
+    rr_FloatArray getFloatingSpeciesInitAmounts() {
         return _ExecutableModel_getValues($self, &rr::ExecutableModel::getFloatingSpeciesInitAmounts,
                                           &rr::ExecutableModel::getNumFloatingSpecies, (size_t)0, (int const*)0);
     }
 
-    PyObject *getCompartmentInitVolumes() {
+    rr_FloatArray getCompartmentInitVolumes() {
         return _ExecutableModel_getValues($self, &rr::ExecutableModel::getCompartmentInitVolumes,
                                           &rr::ExecutableModel::getNumCompartments, (size_t)0, (int const*)0);
     }
@@ -2571,51 +2569,51 @@ namespace std { class ostream{}; }
      ***/
 
 
-    PyObject *getFloatingSpeciesIds() {
+    rr_StrList getFloatingSpeciesIds() {
         return rr_ExecutableModel_getIds($self, rr::SelectionRecord::FLOATING_AMOUNT);
     }
 
-    PyObject *getFloatingSpeciesConcentrationIds() {
+    rr_StrList getFloatingSpeciesConcentrationIds() {
         return rr_ExecutableModel_getIds($self, rr::SelectionRecord::FLOATING_CONCENTRATION);
     }
 
-    PyObject *getBoundarySpeciesIds() {
+    rr_StrList getBoundarySpeciesIds() {
         return rr_ExecutableModel_getIds($self, rr::SelectionRecord::BOUNDARY_AMOUNT);
     }
 
-    PyObject *getBoundarySpeciesConcentrationIds() {
+    rr_StrList getBoundarySpeciesConcentrationIds() {
         return rr_ExecutableModel_getIds($self, rr::SelectionRecord::BOUNDARY_CONCENTRATION);
     }
 
-    PyObject *getGlobalParameterIds() {
+    rr_StrList getGlobalParameterIds() {
         return rr_ExecutableModel_getIds($self, rr::SelectionRecord::GLOBAL_PARAMETER);
     }
 
-    PyObject *getCompartmentIds() {
+    rr_StrList getCompartmentIds() {
         return rr_ExecutableModel_getIds($self, rr::SelectionRecord::COMPARTMENT);
     }
 
-    PyObject *getConservedMoietyIds() {
+    rr_StrList getConservedMoietyIds() {
         return rr_ExecutableModel_getIds($self, rr::SelectionRecord::CONSERVED_MOIETY);
     }
 
-    PyObject *getReactionIds() {
+    rr_StrList getReactionIds() {
         return rr_ExecutableModel_getIds($self, rr::SelectionRecord::REACTION_RATE);
     }
 
-    PyObject *getStoichiometryIds() {
+    rr_StrList getStoichiometryIds() {
         return rr_ExecutableModel_getIds($self, rr::SelectionRecord::STOICHIOMETRY);
     }
 
-    PyObject *getFloatingSpeciesInitAmountIds() {
+    rr_StrList getFloatingSpeciesInitAmountIds() {
         return rr_ExecutableModel_getIds($self, rr::SelectionRecord::INITIAL_FLOATING_AMOUNT);
     }
 
-    PyObject *getFloatingSpeciesInitConcentrationIds() {
+    rr_StrList getFloatingSpeciesInitConcentrationIds() {
         return rr_ExecutableModel_getIds($self, rr::SelectionRecord::INITIAL_FLOATING_CONCENTRATION);
     }
 
-    PyObject *getEventIds() {
+    rr_StrList getEventIds() {
         return rr_ExecutableModel_getEventIds($self);
     }
 
@@ -2919,6 +2917,10 @@ namespace std { class ostream{}; }
             return x
 
         def __getattr__(self, name):
+            # An object with no native part has no settings; asking for them would look up
+            # "this" through this method again, without end.
+            if name == "this" or "this" not in self.__dict__:
+                raise AttributeError(name)
             if name in self.getSettings():
                 return Solver.getValue(self, name)
             elif name in self.__dict__:
@@ -3004,6 +3006,10 @@ namespace std { class ostream{}; }
             return x
 
         def __getattr__(self, name):
+            # An object with no native part has no settings; asking for them would look up
+            # "this" through this method again, without end.
+            if name == "this" or "this" not in self.__dict__:
+                raise AttributeError(name)
             if(name in self.getSettings()):
                 return Solver.getValue(self, name)
             elif name in self.__dict__:
@@ -3036,6 +3042,10 @@ namespace std { class ostream{}; }
             return x
 
         def __getattr__(self, name):
+            # An object with no native part has no settings; asking for them would look up
+            # "this" through this method again, without end.
+            if name == "this" or "this" not in self.__dict__:
+                raise AttributeError(name)
             if(name in self.getSettings()):
                 return Solver.getValue(self, name)
             elif name in self.__dict__:
@@ -3075,6 +3085,15 @@ namespace std { class ostream{}; }
         onAssignment = property(getOnAssignment, setOnAssignment)
      %}
 }
+
+%pythoncode %{
+
+from .named_array import NamedArray
+# Pickles and existing code look NamedArray up in the compiled module,
+# so it is exposed there as well.
+_roadrunner.NamedArray = NamedArray
+
+%}
 
 %pythoncode {
 
@@ -3203,6 +3222,7 @@ solvers = integrators + steadyStateSolvers
 
 
 // Integrators
+%ignore rr::CVODEIntegrator::ToString;
 %include "CVODEIntegrator.h"
 %include "GillespieIntegrator.h"
 %include "RK4Integrator.h"

@@ -58,7 +58,6 @@ class StructuralAnalysisTests(RoadRunnerTest):
         testModel = self.loadTestModel(modelName)
         expected = testModel.NrMatrix()
         rr = RoadRunner(testModel.str())
-        rr.setConservedMoietyAnalysis = True
         actual = rr.getNrMatrix()
         self.checkMatricesEqual(expected, actual)
 
@@ -75,7 +74,6 @@ class StructuralAnalysisTests(RoadRunnerTest):
         testModel = self.loadTestModel(modelName)
         expected = testModel.reducedStoicMatrix()
         rr = RoadRunner(testModel.str())
-        rr.setConservedMoietyAnalysis = True
         actual = rr.getReducedStoichiometryMatrix()
         self.checkMatricesEqual(expected, actual)
 
@@ -110,9 +108,13 @@ class StructuralAnalysisTests(RoadRunnerTest):
         testModel = self.loadTestModel(modelName)
         expected = testModel.conservationMatrix()
         rr = RoadRunner(testModel.str())
-        rr.setConservedMoietyAnalysis = True
+        rr.conservedMoietyAnalysis = True
         actual = rr.getConservationMatrix()
-        self.checkMatricesEqual(expected, actual)
+        if expected.size == 0:
+            # The test model's empty matrix is 0x0, but no conserved moieties means no rows and a column per species.
+            self.assertEqual((0, len(rr.getModel().getFloatingSpeciesIds())), actual.shape)
+        else:
+            self.checkMatricesEqual(expected, actual)
 
     def test_BimolecularEnd_LinkMatrix(self):
         self.checkLinkMatrix("BimolecularEnd")
@@ -132,15 +134,9 @@ class StructuralAnalysisTests(RoadRunnerTest):
     def test_BimolecularEnd_ExtendedStoicMatrix(self):
         self.checkExtendedStoicMatrix("BimolecularEnd")
 
-    @unittest.skip("L0 matrix is empty for this model. Currently there is a "
-                   "bug in RoadRunner's swig interface when porting an "
-                   "empty Matrix to empty Python np array")
     def test_BimolecularEnd_L0Matrix(self):
         self.checkL0Matrix("BimolecularEnd")
 
-    @unittest.skip("Conservation matrix is empty for this model. Currently there is a "
-                   "bug in RoadRunner's swig interface when porting an "
-                   "empty Matrix to empty Python np array")
     def test_BimolecularEnd_ConservationMatrix(self):
         self.checkConservationMatrix("BimolecularEnd")
 

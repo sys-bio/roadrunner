@@ -47,7 +47,9 @@ setup(
         'roadrunner.stochastic': 'site-packages/roadrunner/stochastic'
     },
     package_data={
-        'roadrunner': ['_roadrunner*', '*.so', '*.so.*', '*.dll', '*.txt', '*.dylib'],
+        'roadrunner': ['_roadrunner*', '*.so', '*.so.*', '*.dll', '*.txt', '*.dylib',
+                       '*.pyi', 'py.typed'],
+        'roadrunner.stochastic': ['*.pyi'],
         'roadrunner.tests': ['*.so', '*.so.*', '*.dll', '*.dylib', '*.pyd',
                                '*.xml', '*.txt', '*.dat', 'test_data/*']
     },
@@ -55,4 +57,8 @@ setup(
     # only from one place.
     install_requires=open("requirements.txt").read().strip(),
     distclass=BinaryDistribution,
+    # The extension uses the Python stable ABI (see Py_LIMITED_API in
+    # roadrunner/CMakeLists.txt), so one wheel serves every Python from 3.10 on.
+    python_requires='>=3.10',
+    options={'bdist_wheel': {'py_limited_api': 'cp310'}},
 )

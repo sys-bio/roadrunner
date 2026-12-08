@@ -47,9 +47,11 @@ bool EventAssignCodeGen::eventCodeGen(llvm::Value *modelData,
         }
         if (model->getCompartment(a->getVariable()) == NULL)
         {
-            Value* loc = builder.CreateConstGEP1_32(data->getType()->getScalarType()->getPointerElementType(), data, id);
-            Value* value = builder.CreateLoad(loc->getType()->getPointerElementType(), loc, a->getVariable() + "_data");
+            Value* loc = builder.CreateConstGEP1_32(builder.getDoubleTy(), data, id);
+            Value* value = builder.CreateLoad(builder.getDoubleTy(), loc, a->getVariable() + "_data");
             mdStoreResolver.storeSymbolValue(a->getVariable(), value);
+            // values cached before this store may depend on the symbol it changed
+            mdLoadResolver.flushCache();
         }
     }
 
@@ -61,9 +63,11 @@ bool EventAssignCodeGen::eventCodeGen(llvm::Value *modelData,
         }
         if (model->getCompartment(a->getVariable()) != NULL)
         {
-            Value* loc = builder.CreateConstGEP1_32(data->getType()->getScalarType()->getPointerElementType(), data, id);
-            Value* value = builder.CreateLoad(loc->getType()->getPointerElementType(), loc, a->getVariable() + "_data");
+            Value* loc = builder.CreateConstGEP1_32(builder.getDoubleTy(), data, id);
+            Value* value = builder.CreateLoad(builder.getDoubleTy(), loc, a->getVariable() + "_data");
             mdStoreResolver.storeSymbolValue(a->getVariable(), value);
+            // values cached before this store may depend on the symbol it changed
+            mdLoadResolver.flushCache();
         }
     }
 

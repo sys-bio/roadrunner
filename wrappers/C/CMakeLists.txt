@@ -61,9 +61,18 @@ add_dependencies(${target} roadrunner-static)
 
 target_compile_definitions(${target} PRIVATE EXPORT_RRC STATIC_RR)
 
+# LLVM is linked statically. Keep its symbols private on macOS so a host process that
+# has its own LLVM (such as Julia) does not resolve them to its own copy. The roadrunner
+# tests use some of these symbols directly, so this is off by default.
+option(RR_C_API_HIDE_LLVM_SYMBOLS "Do not export LLVM symbols from the C API library (macOS only)" OFF)
+if(APPLE AND RR_C_API_HIDE_LLVM_SYMBOLS)
+    target_link_options(${target} PRIVATE
+            "LINKER:-unexported_symbols_list,${CMAKE_CURRENT_SOURCE_DIR}/macos_unexported_symbols.txt")
+endif()
+
 install(
         TARGETS ${target}
-        EXPORT ${target}
+        EXPORT roadrunnerTargets
         RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}" COMPONENT ${target}
         LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}" COMPONENT ${target}
         ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}" COMPONENT ${target}
@@ -71,15 +80,7 @@ install(
 )
 install(FILES ${HEADERS} DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/rr")
 
-# install export info
-install(
-        EXPORT ${target}
-        DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake"
-        NAMESPACE ${target}::
-        FILE ${target}-config.cmake
-        COMPONENT ${target}
-        EXPORT_LINK_INTERFACE_LIBRARIES
-)
+# The export set roadrunnerTargets is installed from the top-level CMakeLists.txt.
 
 # Create a static c api, too.
 
@@ -99,11 +100,20 @@ target_link_libraries(${target}-static PUBLIC roadrunner-static)
 
 add_dependencies(${target}-static roadrunner-static)
 
+# Same names the installed package (roadrunnerConfig.cmake) provides.
+add_library(roadrunner::roadrunner_c_api ALIAS ${target})
+add_library(roadrunner::roadrunner_c_api-static ALIAS ${target}-static)
+# Deprecated names from the old per-target packages.
+add_library(roadrunner_c_api::roadrunner_c_api ALIAS ${target})
+add_library(roadrunner_c_api-static::roadrunner_c_api-static ALIAS ${target}-static)
+
 target_compile_definitions(${target}-static PRIVATE EXPORT_RRC STATIC_RR)
+# Programs that link the static library must not declare its functions as imported from a DLL.
+target_compile_definitions(${target}-static INTERFACE STATIC_RRC)
 
 install(
         TARGETS ${target}-static
-        EXPORT ${target}-static
+        EXPORT roadrunnerTargets
         RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}" COMPONENT ${target}-static
         LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}" COMPONENT ${target}-static
         ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}" COMPONENT ${target}-static
@@ -111,13 +121,5 @@ install(
 )
 install(FILES ${HEADERS} DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/rr")
 
-# install export info
-install(
-        EXPORT ${target}-static
-        DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake"
-        NAMESPACE ${target}-static::
-        FILE ${target}-static-config.cmake
-        COMPONENT ${target}-static
-        EXPORT_LINK_INTERFACE_LIBRARIES
-)
+# The export set roadrunnerTargets is installed from the top-level CMakeLists.txt.
 

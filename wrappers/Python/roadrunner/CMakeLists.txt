@@ -1,5 +1,10 @@
 # copy to /lib so we can import roadrunner in the build tree
 configure_file(__init__.py.in "${PYTHON_PACKAGE_BUILD_PREFIX}/__init__.py" COPYONLY)
+set(roadrunner_package_files named_array.py __init__.pyi py.typed)
+foreach(package_file IN ITEMS ${roadrunner_package_files}
+        stochastic/__init__.py stochastic/__init__.pyi stochastic/ensemble.py stochastic/ensemble.pyi)
+    configure_file("${package_file}" "${PYTHON_PACKAGE_BUILD_PREFIX}/${package_file}" COPYONLY)
+endforeach()
 
 set_source_files_properties(roadrunner.i PROPERTIES
         CPLUSPLUS ON
@@ -10,6 +15,7 @@ set_property(SOURCE roadrunner.i PROPERTY
         # Enable threading
         "-threads"
         "-doxygen" # converts doxygen to pydoc
+        "-pyi" # writes the roadrunner.pyi type stub next to roadrunner.py
         #            "-debug-symtabs"
         #            "-debug-csymbols"
         #            "-debug-lsymbols"
@@ -26,6 +32,7 @@ set_property(SOURCE roadrunner.i PROPERTY
         # -globals <name>                   # Set <name> used to access C global variable (default: 'cvar')
         # -interface <mod>                  # Set low-level C/C++ module name to <mod> (default: module name prefixed by '_')
         "-keyword"                      # Use keyword arguments
+        "-w511"                         # Overloaded functions cannot take keyword arguments
         # -"nofastunpack"                   # Use traditional UnpackTuple method to parse the argument functions
         # -"noh"                            # Don't generate the output header file
         # -"noproxy"                        # Don't generate proxy classes
@@ -42,6 +49,22 @@ if (USE_TR1_CXX_NS)
     message(STATUS "Using tr1 for SWIG smart pointer namespace")
     set(CMAKE_SWIG_FLAGS "-DSWIG_SHARED_PTR_SUBNAMESPACE=tr1")
 endif ()
+
+# SWIG is re-run, and the stub rebuilt, when roadrunner.i, the interface it includes
+# for its type hints, or the core headers it wraps change.
+set(SWIG_MODULE_roadrunner_python_EXTRA_DEPS
+        "${CMAKE_CURRENT_SOURCE_DIR}/roadrunner_typing.i"
+        "${CMAKE_CURRENT_SOURCE_DIR}/roadrunner_typing_overloads.i"
+        "${RR_ROOT}/source/rrRoadRunner.h"
+        "${RR_ROOT}/source/rrRoadRunnerOptions.h"
+        "${RR_ROOT}/source/rrRoadRunnerMap.h"
+        "${RR_ROOT}/source/rrExecutableModel.h"
+        "${RR_ROOT}/source/rrSelectionRecord.h"
+        "${RR_ROOT}/source/rrConfig.h"
+        "${RR_ROOT}/source/Solver.h"
+        "${RR_ROOT}/source/Integrator.h"
+        "${RR_ROOT}/source/SteadyStateSolver.h"
+        "${RR_ROOT}/source/SensitivitySolver.h")
 
 # we make this target a module library (dll only on windows, so extension on mac and linux).
 swig_add_library(roadrunner_python
@@ -81,6 +104,15 @@ add_custom_command(
         TARGET roadrunner_python POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_BINARY_DIR}/roadrunner.py" "${PYTHON_PACKAGE_BUILD_PREFIX}/roadrunner.py"
 )
+# SWIG's stub leaves out the class constants and thisown that only roadrunner.py defines. Add them,
+# then move the stub next to roadrunner.py.
+add_custom_command(
+        TARGET roadrunner_python POST_BUILD
+        COMMAND ${Python_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/complete_stub.py"
+                "${CMAKE_CURRENT_BINARY_DIR}/roadrunner.py" "${CMAKE_CURRENT_BINARY_DIR}/roadrunner.pyi"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_BINARY_DIR}/roadrunner.pyi" "${PYTHON_PACKAGE_BUILD_PREFIX}/roadrunner.pyi"
+        VERBATIM
+)
 get_filename_component(OneUp ${CMAKE_CURRENT_SOURCE_DIR} DIRECTORY)
 target_include_directories(roadrunner_python PUBLIC
         "${CMAKE_CURRENT_SOURCE_DIR}"
@@ -89,24 +121,34 @@ target_include_directories(roadrunner_python PUBLIC
         "$<TARGET_PROPERTY:roadrunner-static,INCLUDE_DIRECTORIES>"
         "${RR_DEPENDENCIES_INSTALL_PREFIX}/include/rr-libstruct"
         "${Python_INCLUDE_DIRS}"
-        "${Python_NumPy_INCLUDE_DIRS}"
         )
+
+# The module only uses the Python stable ABI, so one binary works with every
+# Python from 3.10 on. The value must match py_limited_api in setup.py.
+target_compile_definitions(roadrunner_python PRIVATE Py_LIMITED_API=0x030A0000)
+
+# Poco exports _XOPEN_SOURCE=500 on Linux, which pyconfig.h redefines.
+if (UNIX AND NOT APPLE)
+    target_compile_options(roadrunner_python PRIVATE -U_XOPEN_SOURCE)
+endif ()
 
 if (WIN32)
     target_compile_definitions(roadrunner_python PRIVATE EXPORT_RRC STATIC_RR)
 
+    # Py_LIMITED_API makes pyconfig.h link python3.lib, so only the search path is needed here.
+    target_link_directories(roadrunner_python PRIVATE ${Python_LIBRARY_DIRS})
     target_link_libraries(roadrunner_python
             roadrunner-static
-            "${Python_LIBRARIES}"
             )
     # changes dll name to pyd sop that it is compatible with new Python standard
     set_target_properties(roadrunner_python PROPERTIES SUFFIX ".pyd")
 elseif (UNIX AND NOT APPLE)
     # Linux specific code
+    # As on macOS, do not link libpython: the Python that imports the module provides
+    # its symbols, and a Python that keeps libpython outside the default library path
+    # (uv's, conda's) could not load the module otherwise (#1280).
     target_link_libraries(roadrunner_python
             roadrunner-static
-
-            ${Python_LIBRARIES}
             )
 elseif (APPLE)
 
@@ -138,6 +180,8 @@ install(
 install(FILES
         "${PYTHON_PACKAGE_BUILD_PREFIX}/__init__.py"
         "${CMAKE_CURRENT_BINARY_DIR}/roadrunner.py"
+        "${CMAKE_CURRENT_BINARY_DIR}/roadrunner.pyi"
+        ${roadrunner_package_files}
         DESTINATION "${PYTHON_PACKAGE_INSTALL_PREFIX}")
 
 

@@ -30,6 +30,21 @@ SUNDIALS
     Distributed uner BSD License
     http://computation.llnl.gov/casc/sundials/download/license.html
 
+SuiteSparse (only KLU and the packages it needs; the optional sparse linear solver, RR_USE_KLU)
+    https://github.com/DrTimothyAldenDavis/SuiteSparse
+    KLU: Copyright (c) 2004-2022, University of Florida. GNU Lesser General Public License
+        version 2.1 or later (LGPL-2.1+)
+    BTF: Copyright (c) 2004-2022, University of Florida. GNU Lesser General Public License
+        version 2.1 or later (LGPL-2.1+)
+    AMD: Copyright (c) 1996-2022, Timothy A. Davis, Patrick R. Amestoy, and Iain S. Duff.
+        BSD 3-clause license
+    COLAMD: Copyright (c) 1998-2022, Timothy A. Davis and Stefan Larimore.
+        BSD 3-clause license
+    SuiteSparse_config: Copyright (c) 2012-2023, Timothy A. Davis. BSD 3-clause license
+    The license texts are in the Doc/License.txt of each package of SuiteSparse. KLU and BTF are
+    linked statically; the source of the library is in the libroadrunner-deps repository
+    (third_party/SuiteSparse), so that it can be rebuilt with a modified KLU or BTF.
+
 NLEQ2
     KONRAD-ZUSE-ZENTRUM FUR INFORMATIONSTECHNIK (ZIB)
     BERLIN
@@ -43,10 +58,20 @@ NLEQ2
 
     http://www.zib.de/en/numerik/software/ant/nleq2.html   
 
-CLAPACK
-    Copyright (c) 1992-2008 The University of Tennessee.  All rights reserved.
-    Distributed under the modified BSD Licesne
+OpenBLAS
+    Copyright (c) 2011-2014, The OpenBLAS Project.  All rights reserved.
+    Distributed under the BSD 3-clause license.
+    https://github.com/OpenMathLib/OpenBLAS/blob/develop/LICENSE
+
+LAPACK (the C translation included in OpenBLAS)
+    Copyright (c) 1992-2023 The University of Tennessee and The University
+    of Tennessee Research Foundation.  All rights reserved.
+    Distributed under the modified BSD license.
     http://www.netlib.org/lapack/LICENSE.txt
+
+libf2c
+    Copyright 1990 - 1997 by AT&T, Lucent Technologies and Bellcore.
+    Distributed under a permissive license (see libroadrunner-deps/third_party/f2c/Notice).
 
 LMFIT Package
     Copyrighted by Joachim Wuttke
@@ -95,3 +120,29 @@ libbzip2
     Copyright (C) 1996-2010 Julian R Seward. 
     Distributed under the BSD-style license
     http://www.bzip.org/
+
+RoadRunner.jl
+    Copyright (c) 2020 Jin Xu
+    Authors: Jin Xu, Adel Heydarabadipour
+    Distributed under the MIT License
+    https://github.com/sys-bio/RoadRunner.jl
+
+    Copyright (c) 2020 Jin Xu
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE.

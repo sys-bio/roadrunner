@@ -31,6 +31,7 @@
 #include "rrUtils.h"
 #include "rrVersionInfo.h"
 #include "sbml/ListOf.h"
+#include "sbml/SyntaxChecker.h"
 #include "sbml/Model.h"
 #include "sbml/common/operationReturnValues.h"
 #include "sbml/math/FormulaParser.h"
@@ -50,13 +51,16 @@
 #include <list>
 #include <list>
 #include <math.h>
+#include <cmath>
 #include <memory>
 #include <thread>
 #include <thread_pool.hpp>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 //Shouldn't need the warning-disabling #pragmas here, since these are all links to *our* llvm, not the offical LLVM source.
 #include "llvm/LLVMExecutableModel.h"
+#include "llvm/LLVMException.h"
 #include "llvm/ModelResources.h"
 #include "llvm/IR/IRBuilder.h"
 
@@ -90,6 +94,25 @@ namespace rr {
         Config::Keys key_;
         Setting value_;
     };
+
+    /**
+     * @brief step for the central finite differences of the metabolic control analysis
+     *
+     * Rates are differentiated with a 4th order central stencil, evaluated at
+     * `value +/- h` and `value +/- 2h`. The step is `diffStepSize * value`, so
+     * that it stays in the scale of the value. Where that is below 1e-12, as at
+     * a value of zero, the step is the absolute
+     * Config::METABOLIC_CONTROL_ANALYSIS_NEAR_ZERO_STEP_SIZE.
+     *
+     * The sign of the step does not matter: the stencil is symmetric in `h`.
+     */
+    static double differentiationStepSize(double value, double diffStepSize) {
+        const double hstep = diffStepSize * value;
+        if (std::fabs(hstep) < 1e-12) {
+            return Config::getDouble(Config::METABOLIC_CONTROL_ANALYSIS_NEAR_ZERO_STEP_SIZE);
+        }
+        return hstep;
+    }
 
 
 // we can write a single function to pick the std::string lists out
@@ -162,6 +185,8 @@ namespace rr {
 
     static void writeDoubleMatrixToStream(std::ostream &out, const ls::DoubleMatrix &results, int nrows);
 
+    static double stepLengthToEnd(double start, double end);
+
 //The instance count increases/decreases as instances are created/destroyed.
     static int mInstanceCount = 0;
 
@@ -198,6 +223,25 @@ namespace rr {
 #endif
 
 /**
+ * The values shared by the selections of one output row. The model can only
+ * calculate each of them for all of its elements at once, see
+ * RoadRunner::evaluateSelectedRates.
+ */
+    struct SelectedRates {
+        std::vector<double> reactionRates;
+        std::vector<double> amountRates;
+        std::vector<double> rateRuleRates;
+
+        // position of each rate rule variable in rateRuleRates
+        std::unordered_map<std::string, int> rateRuleIndices;
+        std::unordered_set<std::string> assignmentRuleIds;
+
+        bool hasReactionRates = false;
+        bool hasAmountRates = false;
+        bool hasRateRuleRates = false;
+    };
+
+/**
  * implemention class, hide all details here.
  */
     class RoadRunnerImpl {
@@ -228,6 +272,11 @@ namespace rr {
 
 
         std::vector<SelectionRecord> mSelectionList;
+
+        /**
+         * the rates of an output row, see RoadRunner::evaluateSelectedRates
+         */
+        SelectedRates selectedRates;
 
         /**
          * ModelGenerator obtained from the factory
@@ -268,6 +317,17 @@ namespace rr {
         * Has this roadrunner instance been simulated since the last time reset was called?
         */
         bool simulatedSinceReset = false;
+
+        /**
+         * A rule removed without regenerating leaves its value adjustment until
+         * the model is next regenerated; these are the ones still waiting.
+         */
+        struct PendingRuleRemoval {
+            std::string vid;
+            bool assignment;
+            bool useInitialValueAsCurrent;
+        };
+        std::vector<PendingRuleRemoval> pendingRuleRemovals;
 
         RoadRunnerImpl(const std::string &uriOrSBML, const Dictionary *dict) :
                 simulationResult(),
@@ -558,7 +618,7 @@ namespace rr {
 
     RoadRunner::RoadRunner(unsigned int level, unsigned int version)
         : impl(new RoadRunnerImpl("", NULL))
-        , dataVersionNumber(RR_VERSION_MAJOR * 10 + RR_VERSION_MINOR)
+        , dataVersionNumber(RR_VERSION_MAJOR * 100 + RR_VERSION_MINOR)
     {
 
         initLLVM();
@@ -590,7 +650,7 @@ namespace rr {
 
     RoadRunner::RoadRunner(const std::string &uriOrSBML, const Dictionary *options)
         : impl(new RoadRunnerImpl(uriOrSBML, options))
-        , dataVersionNumber(RR_VERSION_MAJOR * 10 + RR_VERSION_MINOR)
+        , dataVersionNumber(RR_VERSION_MAJOR * 100 + RR_VERSION_MINOR)
     {
         initLLVM();
 
@@ -621,7 +681,7 @@ namespace rr {
     RoadRunner::RoadRunner(const std::string &_compiler, const std::string &_tempDir,
                            const std::string &supportCodeDir)
         : impl(new RoadRunnerImpl(_compiler, _tempDir, supportCodeDir))
-        , dataVersionNumber(RR_VERSION_MAJOR * 10 + RR_VERSION_MINOR)
+        , dataVersionNumber(RR_VERSION_MAJOR * 100 + RR_VERSION_MINOR)
     {
         initLLVM();
         // must be run to register solvers
@@ -651,7 +711,7 @@ namespace rr {
 
     RoadRunner::RoadRunner(const RoadRunner &rr)
         : impl(new RoadRunnerImpl(*rr.impl))
-        , dataVersionNumber(RR_VERSION_MAJOR * 10 + RR_VERSION_MINOR)
+        , dataVersionNumber(RR_VERSION_MAJOR * 100 + RR_VERSION_MINOR)
     {
         reset(SelectionRecord::TIME);
 
@@ -739,7 +799,7 @@ namespace rr {
 
     std::string RoadRunner::getExtendedVersionInfo() {
         std::stringstream info;
-        info << getVersionStr(VERSIONSTR_BASIC | VERSIONSTR_COMPILER | VERSIONSTR_DATE | VERSIONSTR_LIBSBML)
+        info << getVersionStr(VERSIONSTR_BASIC | VERSIONSTR_COMPILER | VERSIONSTR_DATE | VERSIONSTR_LIBSBML | VERSIONSTR_OPENBLAS)
              << std::endl;
         info << "Working Directory: " << getCWD() << std::endl;
         return info.str();
@@ -1152,11 +1212,41 @@ namespace rr {
         }
     }
 
+    static std::string assignedVolumeMessage(const std::string &id) {
+        std::stringstream err;
+        err << "No rate available for compartment " << id
+            << " because the volume is defined by an assignment rule.";
+        return err.str();
+    }
+
     double RoadRunner::getValue(const SelectionRecord &record) {
         if (!impl->model) {
             throw CoreException(gEmptyModelMessage);
         }
 
+        return getValue(record, nullptr);
+    }
+
+    double RoadRunner::getFloatingAmountRate(const SelectionRecord &record, const SelectedRates *rates) {
+        double rate = 0;
+        try {
+            if (rates && rates->hasAmountRates) {
+                rate = rates->amountRates.at(record.index);
+            }
+            else {
+                impl->model->getFloatingSpeciesAmountRates(1, &record.index, &rate);
+            }
+        }
+        catch (const std::out_of_range &) {
+            std::stringstream err;
+            err << "No rate available for floating species " << record.p1
+                << ": if conserved moieties are enabled, this species may be defined by an implied assignment rule instead, and its rate cannot be determined.";
+            throw std::invalid_argument(err.str());
+        }
+        return rate;
+    }
+
+    double RoadRunner::getValue(const SelectionRecord &record, const SelectedRates *rates) {
         double dResult;
 
         switch (record.selectionType) {
@@ -1171,35 +1261,22 @@ namespace rr {
                 break;
 
             case SelectionRecord::REACTION_RATE:
-                dResult = 0;
-                impl->model->getReactionRates(1, &record.index, &dResult);
+                if (rates && rates->hasReactionRates) {
+                    dResult = rates->reactionRates[record.index];
+                } 
+                else {
+                    dResult = 0;
+                    impl->model->getReactionRates(1, &record.index, &dResult);
+                }
                 break;
 
             case SelectionRecord::FLOATING_AMOUNT_RATE:
-                dResult = 0;
-                try {
-                    impl->model->getFloatingSpeciesAmountRates(1, &record.index, &dResult);
-                }
-                catch (std::out_of_range) {
-                    std::stringstream err;
-                    err << "No rate available for floating species " << record.p1
-                        << ": if conserved moieties are enabled, this species may be defined by an implied assignment rule instead, and its rate cannot be determined.";
-                    throw std::invalid_argument(err.str());
-                }
-
+                dResult = getFloatingAmountRate(record, rates);
                 break;
 
             case SelectionRecord::FLOATING_CONCENTRATION_RATE: {
-                dResult = 0;
+                dResult = getFloatingAmountRate(record, rates);
                 std::stringstream err;
-                try {
-                    impl->model->getFloatingSpeciesAmountRates(1, &record.index, &dResult);
-                }
-                catch (std::out_of_range) {
-                    err << "No rate available for floating species " << record.p1
-                        << ": if conserved moieties are enabled, this species may be defined by an implied assignment rule instead, and its rate cannot be determined.";
-                    throw std::invalid_argument(err.str());
-                }
                 try {
                     int compidx = impl->model->getCompartmentIndexForFloatingSpecies(record.index);
                     string compid = impl->model->getCompartmentId(compidx);
@@ -1245,15 +1322,22 @@ namespace rr {
             case SelectionRecord::GLOBAL_PARAMETER_RATE:
             case SelectionRecord::BOUNDARY_AMOUNT_RATE: {
                 dResult = 0;
+                if (rates && rates->hasRateRuleRates) {
+                    if (rates->assignmentRuleIds.count(record.p1) > 0) {
+                        throw std::invalid_argument(assignedVolumeMessage(record.p1));
+                    }
+                    std::unordered_map<std::string, int>::const_iterator it = rates->rateRuleIndices.find(record.p1);
+                    if (it != rates->rateRuleIndices.end()) {
+                        dResult = rates->rateRuleRates[it->second];
+                    }
+                    break;
+                }
                 list<string> rrs, ars;
                 impl->model->getRateRuleIds(rrs);
                 impl->model->getAssignmentRuleIds(ars);
                 for (list<string>::iterator ar = ars.begin(); ar != ars.end(); ar++) {
                     if (*ar == record.p1) {
-                        std::stringstream err;
-                        err << "No rate available for compartment " << record.p1
-                            << " because the volume is defined by an assignment rule.";
-                        throw std::invalid_argument(err.str());
+                        throw std::invalid_argument(assignedVolumeMessage(record.p1));
                     }
                 }
                 int index = 0;
@@ -1410,14 +1494,76 @@ namespace rr {
         return dResult;
     }
 
-    double RoadRunner::getNthSelectedOutput(size_t index, double currentTime) {
+    double RoadRunner::getNthSelectedOutput(size_t index, double currentTime,
+                                            const SelectedRates *rates) {
         const SelectionRecord &record = impl->mSelectionList[index];
 
         if (record.selectionType == SelectionRecord::TIME) {
             return currentTime;
         } else {
-            return getValue(record);
+            return getValue(record, rates);
         }
+    }
+
+    const SelectedRates *RoadRunner::evaluateSelectedRates(const std::vector<SelectionRecord> &selections) {
+        SelectedRates &rates = impl->selectedRates;
+        rates.hasReactionRates = false;
+        rates.hasAmountRates = false;
+        rates.hasRateRuleRates = false;
+
+        for (const SelectionRecord &record: selections) {
+            switch (record.selectionType) {
+                case SelectionRecord::REACTION_RATE:
+                    rates.hasReactionRates = true;
+                    break;
+                case SelectionRecord::FLOATING_AMOUNT_RATE:
+                case SelectionRecord::FLOATING_CONCENTRATION_RATE:
+                    rates.hasAmountRates = true;
+                    break;
+                case SelectionRecord::COMPARTMENT_RATE:
+                case SelectionRecord::GLOBAL_PARAMETER_RATE:
+                case SelectionRecord::BOUNDARY_AMOUNT_RATE:
+                    rates.hasRateRuleRates = true;
+                    break;
+                default:
+                    break;
+            }
+        }
+
+        if (!rates.hasReactionRates && !rates.hasAmountRates && !rates.hasRateRuleRates) {
+            return nullptr;
+        }
+
+        if (rates.hasReactionRates) {
+            rates.reactionRates.resize(impl->model->getNumReactions());
+            impl->model->getReactionRates(rates.reactionRates.size(), nullptr, rates.reactionRates.data());
+        }
+
+        if (rates.hasAmountRates) {
+            rates.amountRates.resize(impl->model->getNumIndFloatingSpecies());
+            impl->model->getFloatingSpeciesAmountRates(rates.amountRates.size(), nullptr, rates.amountRates.data());
+        }
+
+        if (rates.hasRateRuleRates) {
+            rates.rateRuleRates.resize(impl->model->getNumRateRules());
+            if (!rates.rateRuleRates.empty()) {
+                impl->model->getRateRuleRates(rates.rateRuleRates.size(), nullptr, rates.rateRuleRates.data());
+            }
+
+            std::list<std::string> ids;
+            impl->model->getRateRuleIds(ids);
+            rates.rateRuleIndices.clear();
+            int index = 0;
+            for (const std::string &id: ids) {
+                rates.rateRuleIndices.emplace(id, index++);
+            }
+
+            ids.clear();
+            impl->model->getAssignmentRuleIds(ids);
+            rates.assignmentRuleIds.clear();
+            rates.assignmentRuleIds.insert(ids.begin(), ids.end());
+        }
+        return &rates;
     }
 
     int RoadRunner::getTimeRowIndex() {
@@ -1432,8 +1578,9 @@ namespace rr {
     }
 
     void RoadRunner::getSelectedValues(ls::DoubleMatrix &results, int nRow, double currentTime) {
+        const SelectedRates *rates = evaluateSelectedRates(impl->mSelectionList);
         for (u_int j = 0; j < impl->mSelectionList.size(); j++) {
-            double out = getNthSelectedOutput(j, currentTime);
+            double out = getNthSelectedOutput(j, currentTime, rates);
             results(nRow, j) = out;
         }
     }
@@ -1443,15 +1590,37 @@ namespace rr {
         assert(results.size() == impl->mSelectionList.size()
                && "given std::vector and selection list different size");
 
+        const SelectedRates *rates = evaluateSelectedRates(impl->mSelectionList);
         size_t size = results.size();
         for (size_t i = 0; i < size; ++i) {
-            results[i] = getNthSelectedOutput(i, currentTime);
+            results[i] = getNthSelectedOutput(i, currentTime, rates);
         }
     }
 
 
     std::vector<double> RoadRunner::getConservedMoietyValues() {
         return getLibStruct()->getConservedSums();
+    }
+
+    namespace {
+        void nameAlgebraicRules(libsbml::SBMLDocument* doc);
+    }
+
+    // A document with no model gets an empty one, as a new RoadRunner has, unless libSBML
+    // reported errors reading it. Then the document is freed and rejected with those errors.
+    static void ensureModelInDocument(libsbml::SBMLDocument *doc) {
+        if (doc == nullptr) {
+            throw std::runtime_error("Fatal SBML error, the SBML could not be read");
+        }
+        if (doc->getModel() != nullptr) {
+            return;
+        }
+        if (doc->getNumErrors(libsbml::LIBSBML_SEV_ERROR) + doc->getNumErrors(libsbml::LIBSBML_SEV_FATAL) > 0) {
+            std::string errors = doc->getErrorLog()->toString();
+            delete doc;
+            throw std::runtime_error("Fatal SBML error, errors in sbml document: " + errors);
+        }
+        doc->createModel();
     }
 
     void RoadRunner::load(const std::string &uriOrSbml, const Dictionary *dict) {
@@ -1461,12 +1630,18 @@ namespace rr {
         currentSBML = trim(currentSBML);
 
         impl->model.reset(nullptr);
+        impl->pendingRuleRemovals.clear();
 
         delete impl->mLS;
         impl->mLS = NULL;
 
         if (dict) {
             impl->loadOpt = LoadSBMLOptions(dict);
+        }
+
+        // A read-only model has no setters, which resetting mutable initial conditions needs.
+        if (impl->loadOpt.modelGeneratorOpt & LoadSBMLOptions::READ_ONLY) {
+            impl->loadOpt.modelGeneratorOpt &= ~LoadSBMLOptions::MUTABLE_INITIAL_CONDITIONS;
         }
 
         // TODO: add documentation for validations
@@ -1486,11 +1661,13 @@ namespace rr {
             rrMtx.lock();
             libsbml::SBMLDocument* doc = reader.readSBMLFromString(currentSBML);
             rrMtx.unlock();
+            ensureModelInDocument(doc);
             impl->document.reset(doc);
             std::string md5 = rr::getSBMLMD5(currentSBML, (int)impl->loadOpt.modelGeneratorOpt);
 
             // Fix various problems that might occur in incomplete SBML models.  This makes it out of sync with the md5 hash, but the hash still maps to a unique document.
             fixMissingStoichAndMath(impl->document.get());
+            nameAlgebraicRules(impl->document.get());
 
             impl->model.reset(ExecutableModelFactory::createModel(impl->document.get(), md5, &impl->loadOpt));
         } catch (const rr::UninitializedValueException &e) {
@@ -1580,6 +1757,10 @@ namespace rr {
 
             if (!impl->integrator)
                 throw std::runtime_error("No integrator set");
+
+            // the restart tests the events at the start time of a simulation from time 0
+            impl->integrator->setIntegrationStartTime(0.0);
+            impl->model->setIntegrationStartTime(0.0);
             impl->integrator->restart(0.0);
 
             try {
@@ -1611,6 +1792,29 @@ namespace rr {
     }
 
 
+    // Turns conserved moiety analysis on if the model has conserved moieties.
+    // The structural analysis is much cheaper than regenerating the model, so
+    // the model is only regenerated when there is something to convert.
+    // `sbml` must hold the model's current stoichiometries.
+    static void enableConservedMoietyAnalysisIfNeeded(RoadRunner &rr, const libsbml::Model *sbml) {
+        try {
+            if (ls::LibStructural(sbml).getDependentSpecies().empty()) {
+                return;
+            }
+            rr.setConservedMoietyAnalysis(true);
+            int numConservedMoieties = rr.getModel()->getNumConservedMoieties();
+            if (numConservedMoieties == 0) {
+                rr.setConservedMoietyAnalysis(false);
+            } else {
+                rrLog(Logger::LOG_WARNING) << "Turning on moiety conservation analysis because this model has "
+                                           << numConservedMoieties << " conserved moieties";
+            }
+        } catch (const std::exception &e) {
+            rrLog(Logger::LOG_WARNING) << "Skipping automatic conserved moiety analysis: " << e.what();
+            rr.setConservedMoietyAnalysis(false);
+        }
+    }
+
     double RoadRunner::mcaSteadyState() {
         if (!impl->model) {
             throw CoreException(gEmptyModelMessage);
@@ -1640,31 +1844,8 @@ namespace rr {
         if (getSteadyStateSolver()->getValue("auto_moiety_analysis")) {
             rrLog(Logger::LOG_DEBUG) << "Checking whether moiety conservation analysis is needed" << std::endl;
             if (!impl->loadOpt.getConservedMoietyConversion()) {
-                /*
-                 * Note this is an expensive operation. The other way
-                 * of determining need for moiety conservation is to
-                 * compute whether the jacobian matrix is singular
-                 * (with SVD::isSingular). This as it turns out, is even more
-                 * expensive.
-                 *
-                 * When moiety conversion checking is not possible, just
-                 * set moiety conservation analysis off.
-                 */
-                try {
-                    setConservedMoietyAnalysis(true);
-                    int numConservedMoieties = getModel()->getNumConservedMoieties();
-                    if (numConservedMoieties == 0) {
-                        setConservedMoietyAnalysis(false);
-                    } else {
-                        rrLog(Logger::LOG_WARNING) << "Turning on moiety conservation analysis "
-                                                      "because this model has " << numConservedMoieties
-                                                   << "conserved moieties";
-                    }
-                } catch (const std::exception &e) {
-                    rrLog(Logger::LOG_WARNING) << "Skipping automatic conserved moiety analysis: "
-                                                << e.what();
-                    setConservedMoietyAnalysis(false);
-                }
+                updateStoichiometriesWith(impl->document.get(), impl->model.get(), getReactionIds());
+                enableConservedMoietyAnalysisIfNeeded(*this, impl->document->getModel());
             }
         }
 
@@ -1762,6 +1943,7 @@ namespace rr {
 
         if (value == previousValue) {
             rrLog(lDebug) << "The compute and assign conservation laws flag already set to : " << toString(value);
+            return;
         }
 
         self.loadOpt.setConservedMoietyConversion(value);
@@ -1915,6 +2097,8 @@ namespace rr {
              */
             llvm::InitializeNativeTargetAsmParser();
 
+            rrLogInfo << getVersionStr(VERSIONSTR_OPENBLAS);
+
             llvmInitialized = true;
         }
     }
@@ -1968,10 +2152,8 @@ namespace rr {
                 throw CoreException("Unable to locate variable: [" + parameterName + "]");
             }
 
-            double hstep = impl->roadRunnerOptions.diffStepSize * originalParameterValue;
-            if (fabs(hstep) < 1E-12) {
-                hstep = impl->roadRunnerOptions.diffStepSize;
-            }
+            double hstep = differentiationStepSize(originalParameterValue,
+                                                   impl->roadRunnerOptions.diffStepSize);
 
             impl->setParameterValue(parameterType, parameterIndex, originalParameterValue + hstep);
             fixDependentSpeciesValues(parameterIndex, ref);
@@ -2030,6 +2212,23 @@ namespace rr {
             }
         }
         return false;
+    }
+
+    // The length of a step from start to end, for an integrator that finds the end of the step by adding
+    // the length to start.  That sum can be a unit in the last place beyond end, which puts an event at
+    // that time at the end of the step.  The length is adjusted so that the sum is as close to end as it
+    // can be without passing it.
+    static double stepLengthToEnd(double start, double end) {
+        double length = end - start;
+        if (length > 0) {
+            for (int n = 0; n < 4 && start + length > end; n++) {
+                length = std::nextafter(length, 0.0);
+            }
+            for (int n = 0; n < 4 && start + std::nextafter(length, HUGE_VAL) <= end; n++) {
+                length = std::nextafter(length, HUGE_VAL);
+            }
+        }
+        return length;
     }
 
     const ls::DoubleMatrix* RoadRunner::simulate(const SimulateOptions* opt) {
@@ -2101,6 +2300,8 @@ namespace rr {
 
         const double timeStart = self.simulateOpt.start;
         self.integrator->setIntegrationStartTime(self.simulateOpt.start);
+        // the statistics of the integrator are those of this simulation
+        self.integrator->resetStatistics();
         self.model->setIntegrationStartTime(self.simulateOpt.start);
 
         const double timeEnd = self.simulateOpt.duration + self.simulateOpt.start;
@@ -2186,7 +2387,7 @@ namespace rr {
 
                     rrLog(Logger::LOG_DEBUG) << "variable step, start: " << tout
                                              << ", end: " << timeEnd;
-                    tout = self.integrator->integrate(tout, timeEnd - tout);
+                    tout = self.integrator->integrate(tout, stepLengthToEnd(tout, timeEnd));
 
                     //If tout is larger than timeEnd but not infinite, this is actually OK, because
                     // it means that we're just taking a certain number of steps and don't care
@@ -2385,7 +2586,7 @@ namespace rr {
                     }
                     rrLog(Logger::LOG_DEBUG) << "Step " << i;
                     double next = self.simulateOpt.getNext(i);
-                    double itime = self.integrator->integrate(tout, next - tout);
+                    double itime = self.integrator->integrate(tout, stepLengthToEnd(tout, next));
 
                     // the test suite is extremly sensitive to time differences,
                     // so need to use the *exact* time here. occasionally the integrator
@@ -2451,6 +2652,7 @@ namespace rr {
 
         try {
             if (reset) {
+                self.integrator->resetStatistics();
                 self.integrator->restart(currentTime);
             }
             return self.integrator->integrate(currentTime, stepSize);
@@ -2473,6 +2675,7 @@ namespace rr {
 
         try {
             if (reset) {
+                self.integrator->resetStatistics();
                 self.integrator->restart(currentTime);
             }
             endTime = self.integrator->integrate(currentTime, stepSize);
@@ -3001,10 +3204,7 @@ namespace rr {
             double originalConc = 0;
             model->getFloatingSpeciesConcentrations(1, &j, &originalConc);
 
-            double hstep = diffStepSize * originalConc;
-            if (fabs(hstep) < 1E-12) {
-                hstep = diffStepSize;
-            }
+            double hstep = differentiationStepSize(originalConc, diffStepSize);
 
             try {
                 double value = originalConc + hstep;
@@ -3049,10 +3249,7 @@ namespace rr {
                                                           const std::string &parameterName, double diffStepSize) {
         double originalValue = rr.getValue(parameterName);
 
-        double hstep = diffStepSize * originalValue;
-        if (fabs(hstep) < 1E-12) {
-            hstep = diffStepSize;
-        }
+        double hstep = differentiationStepSize(originalValue, diffStepSize);
 
         double result = 0;
         try {
@@ -3701,9 +3898,10 @@ namespace rr {
 
         steadyState();
 
+        const SelectedRates *rates = evaluateSelectedRates(impl->mSteadyStateSelection);
         std::vector<double> result; //= new double[oSelection.Length];
         for (int i = 0; i < impl->mSteadyStateSelection.size(); i++) {
-            result.push_back(getValue(impl->mSteadyStateSelection[i]));
+            result.push_back(getValue(impl->mSteadyStateSelection[i], rates));
         }
         return result;
     }
@@ -3728,9 +3926,10 @@ namespace rr {
 
         steadyState();
 
+        const SelectedRates *rates = evaluateSelectedRates(impl->mSteadyStateSelection);
         ls::DoubleMatrix v(1, static_cast<unsigned int>(impl->mSteadyStateSelection.size()));
         for (int i = 0; i < impl->mSteadyStateSelection.size(); i++) {
-            v(0, i) = getValue(impl->mSteadyStateSelection[i]);
+            v(0, i) = getValue(impl->mSteadyStateSelection[i], rates);
         }
 
         v.setColNames(getSteadyStateSelectionStrings());
@@ -4308,57 +4507,73 @@ namespace rr {
                 throw CoreException("Unable to locate variable: [" + variableNameMod + "]");
             }
 
-            //Save the current state before calculating the steady state so we can restore it later.
-            int nfloat = impl->model->getNumFloatingSpecies();
-            double *floats = new double[nfloat];
-            impl->model->getFloatingSpeciesAmounts(nfloat, 0, floats);
-            int nboundary = impl->model->getNumBoundarySpecies();
-            double *boundaries = new double[nboundary];
-            impl->model->getBoundarySpeciesAmounts(nboundary, 0, boundaries);
-            int ncomp = impl->model->getNumCompartments();
-            double *comps = new double[ncomp];
-            impl->model->getCompartmentVolumes(ncomp, 0, comps);
-            int nparam = impl->model->getNumGlobalParameters();
-            double *params = new double[nparam];
-            impl->model->getGlobalParameterValues(nparam, 0, params);
-            //std::stringstream* orig_state = saveStateS();
-
-            try {
-              mcaSteadyState();
-            }
-            catch (...) {
-              delete[] floats;
-              delete[] boundaries;
-              delete[] comps;
-              delete[] params;
-              throw;
-            }
             // Check for the parameter name
             if ((parameterIndex = impl->model->getGlobalParameterIndex(parameterName)) >= 0) {
                 parameterType = ptGlobalParameter;
-                originalParameterValue = 0;
-                impl->model->getGlobalParameterValues(1, &parameterIndex, &originalParameterValue);
             } else if ((parameterIndex = impl->model->getBoundarySpeciesIndex(parameterName)) >= 0) {
                 parameterType = ptBoundaryParameter;
-                originalParameterValue = 0;
-                impl->model->getBoundarySpeciesConcentrations(1, &parameterIndex, &originalParameterValue);
             } else if ((parameterIndex = impl->model->getConservedMoietyIndex(parameterName)) >= 0) {
                 parameterType = ptConservationParameter;
-                originalParameterValue = 0;
-                impl->model->getConservedMoietyValues(1, &parameterIndex, &originalParameterValue);
             } else {
                 throw CoreException("Unable to locate parameter: [" + parameterName + "]");
             }
 
-            // Get the original parameter value
-            originalParameterValue = impl->getParameterValue(parameterType, parameterIndex);
+            //Save the current state before calculating the steady state so we can restore it later.
+            int nfloat = impl->model->getNumFloatingSpecies();
+            std::vector<double> floats(nfloat);
+            impl->model->getFloatingSpeciesAmounts(nfloat, 0, floats.data());
+            int nboundary = impl->model->getNumBoundarySpecies();
+            std::vector<double> boundaries(nboundary);
+            impl->model->getBoundarySpeciesAmounts(nboundary, 0, boundaries.data());
+            int ncomp = impl->model->getNumCompartments();
+            std::vector<double> comps(ncomp);
+            impl->model->getCompartmentVolumes(ncomp, 0, comps.data());
+            int nparam = impl->model->getNumGlobalParameters();
+            std::vector<double> params(nparam);
+            impl->model->getGlobalParameterValues(nparam, 0, params.data());
 
-            double hstep = impl->roadRunnerOptions.diffStepSize * originalParameterValue;
-            if (fabs(hstep) < 1E-12) {
-                hstep = impl->roadRunnerOptions.diffStepSize;
-            }
+            // Set if conserved moiety analysis is turned on here.
+            bool restoreMoietyAnalysis = false;
+            auto restoreState = [&]() {
+                // The saved values are indexed by the unconverted model.
+                if (restoreMoietyAnalysis) {
+                    setConservedMoietyAnalysis(false);
+                }
+                impl->model->setFloatingSpeciesAmounts(nfloat, 0, floats.data(), false);
+                impl->model->setBoundarySpeciesAmounts(nboundary, 0, boundaries.data(), false);
+                impl->model->setCompartmentVolumes(ncomp, 0, comps.data(), false);
+                impl->model->setGlobalParameterValues(nparam, 0, params.data(), false);
+            };
 
+            double result = 0;
             try {
+                // Convert conserved moieties once for all the steady state
+                // calculations below, so that none of them has to.
+                if (getSteadyStateSolver()->getValue("auto_moiety_analysis")) {
+                    if (!getConservedMoietyAnalysis()) {
+                        updateStoichiometriesWith(impl->document.get(), impl->model.get(), getReactionIds());
+                        enableConservedMoietyAnalysisIfNeeded(*this, impl->document->getModel());
+                        restoreMoietyAnalysis = getConservedMoietyAnalysis();
+                    }
+                }
+                if (restoreMoietyAnalysis) {
+                    // The conversion reorders the model's symbols.
+                    variableIndex = variableType == vtFlux
+                                    ? impl->model->getReactionIndex(variableNameMod)
+                                    : impl->model->getFloatingSpeciesIndex(variableNameMod);
+                    parameterIndex = parameterType == ptGlobalParameter
+                                     ? impl->model->getGlobalParameterIndex(parameterName)
+                                     : impl->model->getBoundarySpeciesIndex(parameterName);
+                }
+
+                mcaSteadyState();
+
+                // Get the original parameter value
+                originalParameterValue = impl->getParameterValue(parameterType, parameterIndex);
+
+                double hstep = differentiationStepSize(originalParameterValue,
+                                                       impl->roadRunnerOptions.diffStepSize);
+
                 impl->setParameterValue(parameterType, parameterIndex, originalParameterValue + hstep);
                 mcaSteadyState();
                 double fi = getVariableValue(variableType, variableIndex);
@@ -4380,36 +4595,16 @@ namespace rr {
                 double f1 = fd2 + 8 * fi;
                 double f2 = -(8 * fd + fi2);
 
-                // What ever happens, make sure we restore the original state
-                impl->model->setFloatingSpeciesAmounts(nfloat, 0, floats, false);
-                impl->model->setBoundarySpeciesAmounts(nboundary, 0, boundaries, false);
-                impl->model->setCompartmentVolumes(ncomp, 0, comps, false);
-                impl->model->setGlobalParameterValues(nparam, 0, params, false);
-                //loadStateS(orig_state);
-
-                delete[] floats;
-                delete[] boundaries;
-                delete[] comps;
-                delete[] params;
-
-                return 1 / (12 * hstep) * (f1 + f2);
+                result = 1 / (12 * hstep) * (f1 + f2);
             }
-            catch (...) //Catch anything... and do 'finalizeObject'
+            catch (...) //Catch anything... and restore the original state
             {
-                // What ever happens, make sure we restore the original state
-                impl->model->setFloatingSpeciesAmounts(nfloat, 0, floats);
-                impl->model->setBoundarySpeciesAmounts(nboundary, 0, boundaries);
-                impl->model->setCompartmentVolumes(ncomp, 0, comps);
-                impl->model->setGlobalParameterValues(nparam, 0, params);
-                //loadStateS(orig_state);
-
-                delete[] floats;
-                delete[] boundaries;
-                delete[] comps;
-                delete[] params;
-
+                restoreState();
                 throw;
             }
+
+            restoreState();
+            return result;
         }
         catch (const Exception &e) {
             throw CoreException(
@@ -4464,13 +4659,25 @@ namespace rr {
     }
 
 
-    double RoadRunner::getUnscaledSpeciesElasticity(int reactionId, int speciesIndex) {
-        get_self();
+    // Computes d(rate of reaction r)/d(floating species j) for every r in
+    // `reactionIndices` and every j in `speciesIndices`, via a 4th-order
+    // central finite-difference stencil.  Returns result[k][m]: the
+    // derivative of the rate of reaction reactionIndices[m] with respect to
+    // species speciesIndices[k].
+    //
+    // Every initial-value setter resets the model, so the model state is
+    // saved and restored once for the whole batch, not once per
+    // (reaction, species) pair, and each perturbed state yields the rates of
+    // every requested reaction at once.
+    static std::vector<std::vector<double>> unscaledElasticityColumns(
+            ExecutableModel *model, double diffStepSize,
+            const std::vector<int> &reactionIndices, const std::vector<int> &speciesIndices) {
+        std::vector<std::vector<double>> columns(speciesIndices.size(),
+                                                 std::vector<double>(reactionIndices.size(), 0.0));
+        if (columns.empty() || reactionIndices.empty()) {
+            return columns;
+        }
 
-        check_model();
-
-        // function pointers to the model get values and get init values based on
-        // if we are doing amounts or concentrations.
         typedef int (ExecutableModel::* GetValueFuncPtr)(size_t len, int const *indx,
                                                          double *values);
         typedef int (ExecutableModel::* SetValueFuncPtr)(size_t len, int const *indx,
@@ -4497,31 +4704,52 @@ namespace rr {
             setInitValuePtr = &ExecutableModel::setFloatingSpeciesInitConcentrations;
         }
 
-        double value;
-        double origCurrentVal = 0;
-        double result = std::numeric_limits<double>::quiet_NaN();
-        //Need to save the time, too, since calling setInitValuePtr will reset time to -inf.
-        //  We can't *not* call reset, either, as it's necessary for other things to work.
-        double origTime = self.model->getTime();
+        // Need to save the time, too, since calling setInitValuePtr will
+        // reset time to -inf.  We can't *not* call reset, either, as it's
+        // necessary for other things to work.
+        double origTime = model->getTime();
 
-        // note setting init values auotmatically sets the current values to the
-        // init values
-
-        // this causes a reset, so need to save the current amounts to set them back
-        // as init conditions.
-        std::vector<double> currentVals(self.model->getNumFloatingSpecies());
+        // Setting init values automatically sets the current values to the
+        // init values, so save the current values to set them back as init
+        // conditions.
+        std::vector<double> currentVals(model->getNumFloatingSpecies());
         if (currentVals.size()) {
-            (self.model.get()->*getValuePtr)(currentVals.size(), 0, &currentVals[0]);
+            (model->*getValuePtr)(currentVals.size(), 0, &currentVals[0]);
+        }
+
+        // If the initial volumes have changed, we have to set them, but
+        // we'll need to reset them later.
+        std::vector<double> origInitVolumes(model->getNumCompartments());
+        if (origInitVolumes.size()) {
+            (model->*getInitVolumesPtr)(origInitVolumes.size(), 0, &origInitVolumes[0]);
+        }
+
+        std::vector<double> currentVolumes(model->getNumCompartments());
+        if (currentVolumes.size()) {
+            (model->*getCurrentVolumesPtr)(currentVolumes.size(), 0, &currentVolumes[0]);
+        }
+
+        // Don't try to compute any elasticities if there a numerically suspicious values
+        for (size_t i = 0; i + 1 < currentVals.size(); i++) {
+            if (fabs(currentVals[i]) > 1E100) {
+                throw std::runtime_error(
+                        "Floating species concentations are of the order of 1E100, unable to compute elasticities");
+            }
+        }
+
+        std::vector<double> origInitVal(model->getNumFloatingSpecies());
+        if (origInitVal.size()) {
+            (model->*getInitValuePtr)(origInitVal.size(), 0, &origInitVal[0]);
         }
 
         // Sets every floating species' value from `vals`, one species at a
-        // time.  This allows us to set normal species and species with rate 
+        // time.  This allows us to set normal species and species with rate
         // rules, while skipping species with assignment rules (whose values
         // cannot be set).
         auto setAllFloatingSpeciesValues = [&](SetValueFuncPtr ptr, const std::vector<double> &vals) {
             for (int s = 0; s < (int) vals.size(); ++s) {
                 try {
-                    (self.model.get()->*ptr)(1, &s, &vals[s]);
+                    (model->*ptr)(1, &s, &vals[s]);
                 } catch (const std::exception &) {
                     // Governed by an assignment rule -- nothing to do,
                     // its value is always recomputed from other values.
@@ -4529,113 +4757,109 @@ namespace rr {
             }
         };
 
-        //If the initial volumes have changed, we have to set them, but we'll need to reset them later.
-        std::vector<double> origInitVolumes(self.model->getNumCompartments());
-        if (origInitVolumes.size()) {
-            (self.model.get()->*getInitVolumesPtr)(origInitVolumes.size(), 0, &origInitVolumes[0]);
-        }
-
-        std::vector<double> currentVolumes(self.model->getNumCompartments());
-        if (currentVolumes.size()) {
-            (self.model.get()->*getCurrentVolumesPtr)(currentVolumes.size(), 0, &currentVolumes[0]);
-        }
-
-        // Don't try to compute any elasticities if there a numerically suspicious values
-        for (int i = 0; i < currentVals.size() - 1; i++)
-            if (fabs(currentVals[i]) > 1E100) {
-                throw std::runtime_error(
-                        "Floating species concentations are of the order of 1E100, unable to compute elasticities");
+        std::vector<int> settableSpecies;
+        std::vector<double> settableVals;
+        auto restoreSettableInitValues = [&]() {
+            for (size_t m = 0; m < settableSpecies.size(); ++m) {
+                settableVals[m] = currentVals[settableSpecies[m]];
             }
+            (model->*setInitValuePtr)(settableSpecies.size(), settableSpecies.data(), settableVals.data());
+            model->setTime(origTime);
+        };
 
-        // save the original init values
-        std::vector<double> origInitVal(self.model->getNumFloatingSpecies());
-        if (origInitVal.size()) {
-            (self.model.get()->*getInitValuePtr)(origInitVal.size(), 0, &origInitVal[0]);
-        }
+        std::vector<double> rates(reactionIndices.size());
+        auto ratesWithSpeciesInitValue = [&](int j, double value) {
+            (model->*setInitValuePtr)(1, &j, &value);
+            model->setTime(origTime);
+            model->getReactionRates(reactionIndices.size(), reactionIndices.data(), rates.data());
+            return rates;
+        };
 
-        // get the original value
-        (self.model.get()->*getValuePtr)(1, &speciesIndex, &origCurrentVal);
-
-        // now we start changing things
         try {
-            //First set the initial volumes so everything else matches.
+            // First set the initial volumes so everything else matches.
             if (currentVolumes.size()) {
-                (self.model.get()->*setInitVolumesPtr)(currentVolumes.size(), 0, &currentVolumes[0]);
+                (model->*setInitVolumesPtr)(currentVolumes.size(), 0, &currentVolumes[0]);
             }
 
             // Now set init amounts to current amounts, restore them later.
-            // have to do this as this is only way to set conserved moiety values
-            setAllFloatingSpeciesValues(setInitValuePtr, currentVals);
-            self.model->setTime(origTime);
-
-            // sanity check
-            assert_similar(origCurrentVal, currentVals[speciesIndex]);
-            double tmp = 0;
-            (self.model.get()->*getInitValuePtr)(1, &speciesIndex, &tmp);
-            assert_similar(origCurrentVal, tmp);
-            (self.model.get()->*getValuePtr)(1, &speciesIndex, &tmp);
-            assert_similar(origCurrentVal, tmp);
-
-            // things check out, start fiddling...
-
-            double hstep = self.roadRunnerOptions.diffStepSize * origCurrentVal;
-            if (fabs(hstep) < 1E-12) {
-                hstep = self.roadRunnerOptions.diffStepSize;
+            // Have to do this as this is only way to set conserved moiety
+            // values.  Record which species accept a value, so the whole
+            // set can be restored with a single call (and so a single
+            // reset) after each species is perturbed.
+            for (int s = 0; s < (int) currentVals.size(); ++s) {
+                try {
+                    (model->*setInitValuePtr)(1, &s, &currentVals[s]);
+                    settableSpecies.push_back(s);
+                } catch (const std::exception &) {
+                    // Governed by an assignment rule.
+                }
             }
+            settableVals.resize(settableSpecies.size());
+            model->setTime(origTime);
 
-            value = origCurrentVal + hstep;
-            (self.model.get()->*setInitValuePtr)(1, &speciesIndex, &value);
-            self.model->setTime(origTime);
+            for (size_t k = 0; k < speciesIndices.size(); ++k) {
+                int j = speciesIndices[k];
+                double origCurrentVal = currentVals[j];
 
-            double fi = 0;
-            self.model->getReactionRates(1, &reactionId, &fi);
+                // sanity check
+                double tmp = 0;
+                (model->*getInitValuePtr)(1, &j, &tmp);
+                assert_similar(origCurrentVal, tmp);
+                (model->*getValuePtr)(1, &j, &tmp);
+                assert_similar(origCurrentVal, tmp);
 
-            value = origCurrentVal + 2 * hstep;
-            (self.model.get()->*setInitValuePtr)(1, &speciesIndex, &value);
-            self.model->setTime(origTime);
-            double fi2 = 0;
-            self.model->getReactionRates(1, &reactionId, &fi2);
+                double hstep = differentiationStepSize(origCurrentVal, diffStepSize);
 
-            value = origCurrentVal - hstep;
-            (self.model.get()->*setInitValuePtr)(1, &speciesIndex, &value);
-            self.model->setTime(origTime);
-            double fd = 0;
-            self.model->getReactionRates(1, &reactionId, &fd);
+                std::vector<double> fi = ratesWithSpeciesInitValue(j, origCurrentVal + hstep);
+                std::vector<double> fi2 = ratesWithSpeciesInitValue(j, origCurrentVal + 2 * hstep);
+                std::vector<double> fd = ratesWithSpeciesInitValue(j, origCurrentVal - hstep);
+                std::vector<double> fd2 = ratesWithSpeciesInitValue(j, origCurrentVal - 2 * hstep);
 
-            value = origCurrentVal - 2 * hstep;
-            (self.model.get()->*setInitValuePtr)(1, &speciesIndex, &value);
-            self.model->setTime(origTime);
-            double fd2 = 0;
-            self.model->getReactionRates(1, &reactionId, &fd2);
+                // Use instead the 5th order approximation
+                // double unscaledElasticity = (0.5/hstep)*(fi-fd);
+                // The following separated lines avoid small amounts of roundoff error
+                for (size_t m = 0; m < reactionIndices.size(); ++m) {
+                    double f1 = fd2[m] + 8 * fi[m];
+                    double f2 = -(8 * fd[m] + fi2[m]);
+                    columns[k][m] = 1 / (12 * hstep) * (f1 + f2);
+                }
 
-            // Use instead the 5th order approximation
-            // double unscaledElasticity = (0.5/hstep)*(fi-fd);
-            // The following separated lines avoid small amounts of roundoff error
-            double f1 = fd2 + 8 * fi;
-            double f2 = -(8 * fd + fi2);
-
-            result = 1 / (12 * hstep) * (f1 + f2);
+                restoreSettableInitValues();
+            }
         }
-        catch (const std::exception &e) {
+        catch (const std::exception &) {
             // Whatever happens, make sure we restore the species and volumes levels, and time.
             if (origInitVolumes.size()) {
-                (self.model.get()->*setInitVolumesPtr)(origInitVolumes.size(), 0, &origInitVolumes[0]);
+                (model->*setInitVolumesPtr)(origInitVolumes.size(), 0, &origInitVolumes[0]);
             }
             setAllFloatingSpeciesValues(setInitValuePtr, origInitVal);
-            self.model->setTime(origTime);
+            model->setTime(origTime);
 
             setAllFloatingSpeciesValues(setValuePtr, currentVals);
-            // re-throw the exception.
-            throw e;
+            throw;
         }
 
         // Whatever happens, make sure we restore the species and volumes levels, and time.
+        // The initial volumes go first: setting initial concentrations
+        // converts them to amounts using the initial volumes.
+        if (origInitVolumes.size()) {
+            (model->*setInitVolumesPtr)(origInitVolumes.size(), 0, &origInitVolumes[0]);
+        }
         setAllFloatingSpeciesValues(setInitValuePtr, origInitVal);
 
         setAllFloatingSpeciesValues(setValuePtr, currentVals);
-        self.model->setTime(origTime);
+        model->setTime(origTime);
 
-        return result;
+        return columns;
+    }
+
+    double RoadRunner::getUnscaledSpeciesElasticity(int reactionId, int speciesIndex) {
+        get_self();
+
+        check_model();
+
+        return unscaledElasticityColumns(self.model.get(), self.roadRunnerOptions.diffStepSize,
+                                         {reactionId}, {speciesIndex})[0][0];
     }
 
 
@@ -4659,25 +4883,29 @@ namespace rr {
         std::vector<bool> isAssignmentRuleSpecies = assignmentRuleFloatingSpeciesMask(self.model.get());
         bool skipAssignmentRuleSpecies = !self.loadOpt.getConservedMoietyConversion();
 
+        // Species that originally were assignment rules should be skipped,
+        // since they can't be part of MCA in general, but if a species
+        // is a conserved moiety species, it still applies.
+        std::vector<int> allFloatingSpecies;
+        for (int c = 0; c < self.model->getNumFloatingSpecies(); ++c) {
+            if (!isAssignmentRuleSpecies[c] || !skipAssignmentRuleSpecies) {
+                allFloatingSpecies.push_back(c);
+            }
+        }
+
+        std::vector<int> reactionIndices(nReactions);
         for (int i = 0; i < nReactions; i++) {
-            for (int j = 0; j < self.model->getNumFloatingSpecies(); j++) {
-                // Species that originally were assignment rules should be skipped,
-                // since they can't be part of MCA in general, but if a species
-                // is a conserved moiety species, it still applies.
-                if (isAssignmentRuleSpecies[j] && skipAssignmentRuleSpecies) {
-                    continue;
-                }
-                uElastMatrix[i][j] = getUnscaledSpeciesElasticity(i, j);
+            reactionIndices[i] = i;
+        }
+        std::vector<std::vector<double>> reactionColumns = unscaledElasticityColumns(
+                self.model.get(), self.roadRunnerOptions.diffStepSize, reactionIndices, allFloatingSpecies);
+        for (size_t k = 0; k < allFloatingSpecies.size(); ++k) {
+            for (int i = 0; i < nReactions; i++) {
+                uElastMatrix[i][allFloatingSpecies[k]] = reactionColumns[k][i];
             }
         }
 
         if (nRateRuleRows > 0) {
-            std::vector<int> allFloatingSpecies;
-            for (int c = 0; c < self.model->getNumFloatingSpecies(); ++c) {
-                if (!isAssignmentRuleSpecies[c] || !skipAssignmentRuleSpecies) {
-                    allFloatingSpecies.push_back(c);
-                }
-            }
             for (int r = 0; r < nRateRuleRows; ++r) {
                 std::vector<double> row = differentiateRateOfChange(
                         *this, self.model.get(), rateRuleSlot[rrIndices[r]], allFloatingSpecies,
@@ -4750,23 +4978,20 @@ namespace rr {
     }
 
 
-// Use the formula: ucc = -L Jac^-1 Nr
-// [Help("Compute the matrix of unscaled concentration control coefficients")]
-    ls::DoubleMatrix RoadRunner::getUnscaledConcentrationControlCoefficientMatrix() {
-        get_self();
-
-        check_model();
-
-        if (steadyState() > impl->roadRunnerOptions.steadyStateThreshold) {
-            if (steadyState() > 1E-2) {
-                //impl->simulateOpt.steps = orig_steps;
+    // Brings the model to the steady state at which control coefficients are computed.
+    static void steadyStateForControlCoefficients(RoadRunner &rr) {
+        if (rr.steadyState() > rr.getSteadyStateThreshold()) {
+            if (rr.steadyState() > 1E-2) {
                 throw CoreException("Unable to locate steady state during control coefficient computation");
             }
         }
+    }
 
-        // Compute the Jacobian first
-        ls::DoubleMatrix uelast = getUnscaledElasticityMatrix();
-
+    // Computes the unscaled concentration control coefficients, ucc = -L Jac^-1 Nr,
+    // from the unscaled elasticities at the current state.
+    static ls::DoubleMatrix unscaledConcentrationControlCoefficients(RoadRunner &rr, ExecutableModel *model,
+                                                                     LibStructural *ls,
+                                                                     ls::DoubleMatrix &uelast) {
         // Fetch Nr/L directly from LibStructural rather than through the
         // public getNrMatrix()/getLinkMatrix() wrappers -- those
         // intentionally preserve LibStructural's own native ordering for
@@ -4776,22 +5001,20 @@ namespace rr {
         // "independent species" dimension shared between Nr's rows and
         // L's columns is left untouched, since LibStructural already
         // keeps that dimension self-consistent between the two.
-        LibStructural *ls = getLibStruct();
-
         std::vector<std::string> nrRowLabels, nrColLabels;
         ls->getNrMatrixLabels(nrRowLabels, nrColLabels);
         ls::DoubleMatrix Nr = importLibStructMatrix(*ls->getNrMatrix(), nrRowLabels, nrColLabels,
-                                                     {}, getReactionIds());
+                                                     {}, rr.getReactionIds());
 
         std::vector<std::string> linkRowLabels, linkColLabels;
         ls->getLinkMatrixLabels(linkRowLabels, linkColLabels);
         ls::DoubleMatrix LinkMatrix = importLibStructMatrix(*ls->getLinkMatrix(), linkRowLabels, linkColLabels,
-                                                             getFloatingSpeciesIds(), {});
+                                                             rr.getFloatingSpeciesIds(), {});
 
         // Give each rate-rule floating species its own row in Nr and
         // column in L.
-        std::vector<int> rateRuleSlot = rateRuleSlotForFloatingSpecies(self.model.get());
-        extendNrAndLinkForRateRuleSpecies(Nr, LinkMatrix, getFloatingSpeciesIds(), rateRuleSlot);
+        std::vector<int> rateRuleSlot = rateRuleSlotForFloatingSpecies(model);
+        extendNrAndLinkForRateRuleSpecies(Nr, LinkMatrix, rr.getFloatingSpeciesIds(), rateRuleSlot);
 
         ls::DoubleMatrix T1 = mult(Nr, uelast);
         ls::DoubleMatrix Jac = mult(T1, LinkMatrix);
@@ -4809,12 +5032,23 @@ namespace rr {
         // Finally include the dependent set as well.
         ls::DoubleMatrix T4 = mult(LinkMatrix, T3); // Compute L (iwI - Jac)^-1 . Nr
 
-        T4.setRowNames(getFloatingSpeciesIds());
-        T4.setColNames(extendedProcessIds(*this, self.model.get(), rateRuleSlot));
-
-        //impl->simulateOpt.steps = orig_steps;
+        T4.setRowNames(rr.getFloatingSpeciesIds());
+        T4.setColNames(extendedProcessIds(rr, model, rateRuleSlot));
 
         return T4;
+    }
+
+// Use the formula: ucc = -L Jac^-1 Nr
+// [Help("Compute the matrix of unscaled concentration control coefficients")]
+    ls::DoubleMatrix RoadRunner::getUnscaledConcentrationControlCoefficientMatrix() {
+        get_self();
+
+        check_model();
+
+        steadyStateForControlCoefficients(*this);
+        ls::DoubleMatrix uelast = getUnscaledElasticityMatrix();
+
+        return unscaledConcentrationControlCoefficients(*this, self.model.get(), getLibStruct(), uelast);
     }
 
 
@@ -4852,8 +5086,9 @@ namespace rr {
 
         check_model();
 
-        ls::DoubleMatrix ucc = getUnscaledConcentrationControlCoefficientMatrix();
+        steadyStateForControlCoefficients(*this);
         ls::DoubleMatrix uec = getUnscaledElasticityMatrix();
+        ls::DoubleMatrix ucc = unscaledConcentrationControlCoefficients(*this, self.model.get(), getLibStruct(), uec);
 
         ls::DoubleMatrix T1 = mult(uec, ucc);
 
@@ -5204,8 +5439,45 @@ namespace rr {
             }
         }
         else {
-            impl->model->setValue(sId, dValue);
+            try {
+                impl->model->setValue(sId, dValue);
+            }
+            catch (const rrllvm::LLVMException&) {
+                // The compiled model only sees the assignment rule that an
+                // algebraic rule was turned into, so its message names the
+                // wrong kind of rule.
+                if (isSolvedByAlgebraicRule(sel.p1)) {
+                    throw rrllvm::LLVMException("Could not set value for " + sel.p1
+                        + ", as it is determined by an algebraic rule, and can not be set independently.");
+                }
+                throw;
+            }
         }
+    }
+
+    bool RoadRunner::isSolvedByAlgebraicRule(const std::string &sId) const {
+        using namespace libsbml;
+        if (!impl->document || !impl->document->isSetModel()) {
+            return false;
+        }
+        const Model *sbmlModel = impl->document->getModel();
+        if (sbmlModel->getAssignmentRuleByVariable(sId) || sbmlModel->getRateRuleByVariable(sId)) {
+            return false;
+        }
+        for (unsigned i = 0; i < sbmlModel->getNumRules(); ++i) {
+            const Rule *rule = sbmlModel->getRule(i);
+            if (!rule->isAlgebraic() || !rule->isSetMath()) {
+                continue;
+            }
+            std::unique_ptr<List> names(rule->getMath()->getListOfNodes(
+                [](const ASTNode* node) -> int { return node->getType() == AST_NAME; }));
+            for (unsigned j = 0; j < names->getSize(); ++j) {
+                if (static_cast<const ASTNode*>(names->get(j))->getName() == sId) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
 
@@ -5222,8 +5494,9 @@ namespace rr {
         std::vector<double> result;
         result.resize(impl->mSelectionList.size());
 
+        const SelectedRates *rates = evaluateSelectedRates(impl->mSelectionList);
         for (int i = 0; i < impl->mSelectionList.size(); i++) {
-            result[i] = getNthSelectedOutput(i, impl->model->getTime());
+            result[i] = getNthSelectedOutput(i, impl->model->getTime(), rates);
         }
         return result;
     }
@@ -5719,10 +5992,8 @@ namespace rr {
                     throw (Exception("This parameterType is not supported in getUnscaledParameterElasticity"));
             }
 
-            double hstep = impl->roadRunnerOptions.diffStepSize * originalParameterValue;
-            if (fabs(hstep) < 1E-12) {
-                hstep = impl->roadRunnerOptions.diffStepSize;
-            }
+            double hstep = differentiationStepSize(originalParameterValue,
+                                                   impl->roadRunnerOptions.diffStepSize);
 
             double f1, f2, fi, fi2, fd, fd2;
             impl->changeParameter(parameterType, reactionIndex, parameterIndex, originalParameterValue, hstep);
@@ -6397,7 +6668,9 @@ namespace rr {
         std::string savedSBML;
         rr::loadBinary(*in, savedSBML);
         libsbml::SBMLReader reader;
-        impl->document.reset(reader.readSBMLFromString(savedSBML));
+        libsbml::SBMLDocument *savedDocument = reader.readSBMLFromString(savedSBML);
+        ensureModelInDocument(savedDocument);
+        impl->document.reset(savedDocument);
 
         //Restart the integrator and reset the model time
         impl->integrator->restart(impl->model->getTime());
@@ -6705,6 +6978,19 @@ namespace rr {
         regenerateModel(forceRegenerate);
     }
 
+    bool RoadRunner::getBoundary(const std::string &sid) {
+        using namespace libsbml;
+        Model *sbmlModel = impl->document->getModel();
+        Species *species = sbmlModel->getSpecies(sid);
+
+        if (species == NULL) {
+            throw std::invalid_argument(
+                    "Roadrunner::getBoundary failed, no species with ID " + sid + " existed in the model");
+        }
+
+        return species->getBoundaryCondition();
+    }
+
     void
     RoadRunner::setHasOnlySubstanceUnits(const std::string &sid, bool hasOnlySubstanceUnits, bool forceRegenerate) {
         using namespace libsbml;
@@ -6774,9 +7060,9 @@ namespace rr {
             isConcentration = true;
         }
 
-        //Set the SBML value, and then remove the initial assignment, if any.  Must be this order, because otherwise removing the initial assignment might leave the element with no value.  removeInitialAssignment must regenerate the model so that the subsequent 'setValue' works.
+        //Set the SBML value, and then remove the initial assignment, if any.  Must be this order, because otherwise removing the initial assignment might leave the element with no value.  The model is regenerated once below, so that the subsequent 'setValue' works.
         setSBMLValue(sbmlModel, sid, initValue, isConcentration);
-        removeInitialAssignment(sid, true, false, false);
+        removeInitialAssignment(sid, false, false, false);
 
         regenerateModel(true);
         impl->model->setValue("init(" + origId + ")", initValue);
@@ -6845,27 +7131,62 @@ namespace rr {
 
     void RoadRunner::setConstant(const std::string& sid, bool constant, bool forceRegenerate) {
         using namespace libsbml;
-        Model *sbmlModel = impl->document->getModel();
-        Species *species = sbmlModel->getSpecies(sid);
-        Parameter *parameter = sbmlModel->getParameter(sid);
-        Compartment *compartment = sbmlModel->getCompartment(sid);
+        SBase *element = impl->document->getModel()->getElementBySId(sid);
 
-        if (species != NULL) {
-            rrLog(Logger::LOG_DEBUG) << "Setting constant attribute for species " << sid << "..." << std::endl;
-            species->setConstant(constant);
-        } else if (parameter != NULL) {
-            rrLog(Logger::LOG_DEBUG) << "Setting constant attribute for parameter " << sid << "..." << std::endl;
-            parameter->setConstant(constant);
-        } else if (compartment != NULL) {
-            rrLog(Logger::LOG_DEBUG) << "Setting constant attribute for compartment " << sid << "..." << std::endl;
-            compartment->setConstant(constant);
-        } else {
+        if (element == NULL) {
             throw std::invalid_argument(
-                    "Roadrunner::setConstant failed, no species/ parameter/ compartment with ID " + sid +
-                    " existed in the model");
+                    "Roadrunner::setConstant failed, no species/ parameter/ compartment/ species reference with ID " +
+                    sid + " existed in the model");
+        }
+
+        switch (element->getTypeCode()) {
+            case SBML_SPECIES:
+                rrLog(Logger::LOG_DEBUG) << "Setting constant attribute for species " << sid << "..." << std::endl;
+                static_cast<Species *>(element)->setConstant(constant);
+                break;
+            case SBML_PARAMETER:
+                rrLog(Logger::LOG_DEBUG) << "Setting constant attribute for parameter " << sid << "..." << std::endl;
+                static_cast<Parameter *>(element)->setConstant(constant);
+                break;
+            case SBML_COMPARTMENT:
+                rrLog(Logger::LOG_DEBUG) << "Setting constant attribute for compartment " << sid << "..." << std::endl;
+                static_cast<Compartment *>(element)->setConstant(constant);
+                break;
+            case SBML_SPECIES_REFERENCE:
+                rrLog(Logger::LOG_DEBUG) << "Setting constant attribute for species reference " << sid << "..." << std::endl;
+                static_cast<SpeciesReference *>(element)->setConstant(constant);
+                break;
+            default:
+                throw std::invalid_argument(
+                        "Roadrunner::setConstant failed, " + sid +
+                        " is not a species, parameter, compartment, or species reference");
         }
 
         regenerateModel(forceRegenerate);
+    }
+
+    bool RoadRunner::getConstant(const std::string &sid) {
+        using namespace libsbml;
+        SBase *element = impl->document->getModel()->getElementBySId(sid);
+
+        if (element != NULL) {
+            switch (element->getTypeCode()) {
+                case SBML_SPECIES:
+                    return static_cast<Species *>(element)->getConstant();
+                case SBML_PARAMETER:
+                    return static_cast<Parameter *>(element)->getConstant();
+                case SBML_COMPARTMENT:
+                    return static_cast<Compartment *>(element)->getConstant();
+                case SBML_SPECIES_REFERENCE:
+                    return static_cast<SpeciesReference *>(element)->getConstant();
+                default:
+                    break;
+            }
+        }
+
+        throw std::invalid_argument(
+                "Roadrunner::getConstant failed, no species/ parameter/ compartment/ species reference with ID " + sid +
+                " exists in the model");
     }
 
 
@@ -7083,6 +7404,19 @@ namespace rr {
         reaction->setReversible(reversible);
 
         regenerateModel(forceRegenerate);
+    }
+
+    bool RoadRunner::getReversible(const std::string &rid) {
+        using namespace libsbml;
+        Model *sbmlModel = impl->document->getModel();
+        Reaction *reaction = sbmlModel->getReaction(rid);
+
+        if (reaction == NULL) {
+            throw std::invalid_argument(
+                    "Roadrunner::getReversible failed, no reaction with ID " + rid + " existed in the model");
+        }
+
+        return reaction->getReversible();
     }
 
 
@@ -7324,25 +7658,10 @@ namespace rr {
         regenerateModel(forceRegenerate);
     }
 
-// TODO: update C wrappers
-    void RoadRunner::removeRules(const std::string &vid, bool useInitialValueAsCurrent, bool forceRegenerate) {
-        using namespace libsbml;
-        Model *sbmlModel = impl->document->getModel();
-
-        bool assignment = false;
-        //check if the rule to remove is an assignment rule
-        if (sbmlModel->getAssignmentRule(vid) != NULL) {
-            assignment = true;
-        }
-        Rule *toDelete = sbmlModel->removeRule(vid);
-        if (toDelete == NULL) {
-            throw std::invalid_argument(
-                    "Roadrunner::removeRules failed, no rules for variable " + vid + " existed in the model");
-        }
-        rrLog(Logger::LOG_DEBUG) << "Removing rule for variable" << vid << "..." << std::endl;
-        delete toDelete;
-
-        regenerateModel(forceRegenerate);
+    void RoadRunner::applyRemovedRuleValues(const std::string &vid, bool assignment, bool useInitialValueAsCurrent) {
+        // The value comes from the SBML for an assignment rule, as the compiled model had
+        // none of its own.
+        libsbml::Model *sbmlModel = impl->document->getModel();
         // grab the initial initial value from sbml model
         if (assignment) {
             int index = impl->model->getFloatingSpeciesIndex(vid);
@@ -7443,6 +7762,185 @@ namespace rr {
         }
     }
 
+// TODO: update C wrappers
+    void RoadRunner::removeRules(const std::string &vid, bool useInitialValueAsCurrent, bool forceRegenerate) {
+        using namespace libsbml;
+        Model *sbmlModel = impl->document->getModel();
+
+        bool assignment = false;
+        //check if the rule to remove is an assignment rule
+        if (sbmlModel->getAssignmentRule(vid) != NULL) {
+            assignment = true;
+        }
+        Rule *toDelete = sbmlModel->removeRule(vid);
+        if (toDelete == NULL) {
+            throw std::invalid_argument(
+                    "Roadrunner::removeRules failed, no rules for variable " + vid + " existed in the model");
+        }
+        rrLog(Logger::LOG_DEBUG) << "Removing rule for variable" << vid << "..." << std::endl;
+        delete toDelete;
+
+        if (forceRegenerate) {
+            regenerateModel(true);
+            applyRemovedRuleValues(vid, assignment, useInitialValueAsCurrent);
+        }
+        else {
+            // The compiled model still has the rule and refuses the values, so
+            // they are adjusted when the model is next regenerated.
+            impl->pendingRuleRemovals.push_back({vid, assignment, useInitialValueAsCurrent});
+        }
+    }
+
+    namespace {
+        /** Algebraic rules only have an id from SBML Level 3 Version 2 on. */
+        bool algebraicRulesHaveId(const libsbml::SBMLDocument* doc) {
+            return doc->getLevel() > 3 || (doc->getLevel() == 3 && doc->getVersion() >= 2);
+        }
+
+        /** @return the index of the algebraic rule with id or metaid @p id, or -1. */
+        int findAlgebraicRule(const libsbml::Model* model, const std::string& id) {
+            for (unsigned i = 0; i < model->getNumRules(); ++i) {
+                const libsbml::Rule* rule = model->getRule(i);
+                if (rule->isAlgebraic() && ((rule->isSetIdAttribute() && rule->getIdAttribute() == id)
+                    || (rule->isSetMetaId() && rule->getMetaId() == id))) {
+                    return static_cast<int>(i);
+                }
+            }
+            return -1;
+        }
+
+        /** Gives each algebraic rule that has no id or metaid one of the form _alg0, _alg1, ... that nothing else in the model uses. */
+        void nameAlgebraicRules(libsbml::SBMLDocument* doc) {
+            libsbml::Model* model = doc->getModel();
+            if (!model) {
+                return;
+            }
+            const bool useId = algebraicRulesHaveId(doc);
+
+            // Every id and metaid used anywhere in the document.
+            std::unordered_set<std::string> used;
+            std::unique_ptr<libsbml::List> elements(doc->getAllElements());
+            for (unsigned i = 0; i < elements->getSize(); ++i) {
+                const libsbml::SBase* element = static_cast<const libsbml::SBase*>(elements->get(i));
+                used.insert(element->getIdAttribute());
+                used.insert(element->getMetaId());
+            }
+
+            unsigned next = 0;
+            for (unsigned i = 0; i < model->getNumRules(); ++i) {
+                libsbml::Rule* rule = model->getRule(i);
+                if (!rule->isAlgebraic() || rule->isSetIdAttribute() || rule->isSetMetaId()) {
+                    continue;
+                }
+                std::string name;
+                do {
+                    name = "_alg" + std::to_string(next++);
+                } while (used.count(name) > 0);
+                used.insert(name);
+                if (useId) {
+                    rule->setIdAttribute(name);
+                }
+                else {
+                    rule->setMetaId(name);
+                }
+            }
+        }
+    }
+
+    void RoadRunner::addAlgebraicRule(const std::string &id, const std::string &formula, bool forceRegenerate) {
+        using namespace libsbml;
+        SBMLDocument *doc = impl->document.get();
+        Model *sbmlModel = doc->getModel();
+
+        if (id.empty()) {
+            throw std::invalid_argument("Roadrunner::addAlgebraicRule failed, the rule needs an id");
+        }
+        const bool useId = algebraicRulesHaveId(doc);
+        if (useId ? !SyntaxChecker::isValidSBMLSId(id) : !SyntaxChecker::isValidXMLID(id)) {
+            throw std::invalid_argument("Roadrunner::addAlgebraicRule failed, '" + id + "' is not a valid id");
+        }
+        if (findAlgebraicRule(sbmlModel, id) >= 0
+            || (useId ? doc->getElementBySId(id) != nullptr : doc->getElementByMetaId(id) != nullptr)) {
+            throw std::invalid_argument(
+                "Roadrunner::addAlgebraicRule failed, the id " + id + " is already used in the model");
+        }
+
+        std::unique_ptr<ASTNode> math(SBML_parseL3Formula(formula.c_str()));
+        if (!math) {
+            char *error = SBML_getLastParseL3Error();
+            std::string message = error ? error : "";
+            free(error);
+            throw std::invalid_argument(
+                "Roadrunner::addAlgebraicRule failed, unable to parse '" + formula + "': " + message);
+        }
+
+        rrLog(Logger::LOG_DEBUG) << "Adding algebraic rule " << id << "..." << std::endl;
+        AlgebraicRule *newRule = sbmlModel->createAlgebraicRule();
+        if (useId) {
+            newRule->setIdAttribute(id);
+        }
+        else {
+            newRule->setMetaId(id);
+        }
+        newRule->setMath(math.get());
+
+        try {
+            regenerateModel(forceRegenerate, true);
+        }
+        catch (...) {
+            // The old model is still loaded, so the document goes back to matching it.
+            delete sbmlModel->getListOfRules()->remove(sbmlModel->getNumRules() - 1);
+            throw;
+        }
+    }
+
+    void RoadRunner::removeAlgebraicRule(const std::string &id, bool forceRegenerate) {
+        using namespace libsbml;
+        Model *sbmlModel = impl->document->getModel();
+
+        const int index = findAlgebraicRule(sbmlModel, id);
+        if (index < 0) {
+            throw std::invalid_argument(
+                "Roadrunner::removeAlgebraicRule failed, no algebraic rule with id " + id + " existed in the model");
+        }
+
+        // No value is filled in for a symbol the rule was solving: if that leaves
+        // a symbol without one, regenerating fails with the usual "missing a value"
+        // error and the rule is put back. Without regenerating, the user can give
+        // the symbol a value next.
+        rrLog(Logger::LOG_DEBUG) << "Removing algebraic rule " << id << "..." << std::endl;
+        std::unique_ptr<Rule> removed(static_cast<Rule*>(sbmlModel->getListOfRules()->remove(index)));
+
+        try {
+            regenerateModel(forceRegenerate);
+        }
+        catch (...) {
+            sbmlModel->getListOfRules()->insertAndOwn(index, removed.release());
+            throw;
+        }
+    }
+
+    std::vector<std::string> RoadRunner::getAlgebraicRuleIds() const {
+        std::vector<std::string> ids;
+        if (!impl->document || !impl->document->isSetModel()) {
+            return ids;
+        }
+        const libsbml::Model *sbmlModel = impl->document->getModel();
+        for (unsigned i = 0; i < sbmlModel->getNumRules(); ++i) {
+            const libsbml::Rule *rule = sbmlModel->getRule(i);
+            if (!rule->isAlgebraic()) {
+                continue;
+            }
+            if (rule->isSetIdAttribute()) {
+                ids.push_back(rule->getIdAttribute());
+            }
+            else if (rule->isSetMetaId()) {
+                ids.push_back(rule->getMetaId());
+            }
+        }
+        return ids;
+    }
+
     void RoadRunner::addInitialAssignment(const std::string &vid, const std::string &formula, bool forceRegenerate) {
         using namespace libsbml;
         Model *sbmlModel = impl->document->getModel();
@@ -7508,7 +8006,8 @@ namespace rr {
             SelectionRecord::FLOATING |
             SelectionRecord::BOUNDARY |
             SelectionRecord::COMPARTMENT |
-            SelectionRecord::GLOBAL_PARAMETER);
+            SelectionRecord::GLOBAL_PARAMETER |
+            SelectionRecord::STOICHIOMETRY);
     }
 
 
@@ -7596,6 +8095,28 @@ namespace rr {
         regenerateModel(forceRegenerate, true);
     }
 
+    bool RoadRunner::getPersistent(const std::string &eid) {
+        using namespace libsbml;
+        Event *event = impl->document->getModel()->getEvent(eid);
+
+        if (impl->document->getLevel() < 3) {
+            throw std::runtime_error(
+                    "Roadrunner::getPersistent failed, current SBML level and version does not have persistent attribute in the trigger");
+        }
+
+        if (event == NULL) {
+            throw std::invalid_argument("Roadrunner::getPersistent failed, no event " + eid + " existed in the model");
+        }
+
+        Trigger *trigger = event->getTrigger();
+        if (trigger == NULL) {
+            throw std::invalid_argument(
+                    "Roadrunner::getPersistent failed, given event " + eid + " does not have a trigger");
+        }
+
+        return trigger->getPersistent();
+    }
+
     void RoadRunner::setTriggerInitialValue(const std::string &eid, bool initValue, bool forceRegenerate) {
         using namespace libsbml;
         Event *event = impl->document->getModel()->getEvent(eid);
@@ -7620,6 +8141,29 @@ namespace rr {
         trigger->setInitialValue(initValue);
 
         regenerateModel(forceRegenerate, true);
+    }
+
+    bool RoadRunner::getTriggerInitialValue(const std::string &eid) {
+        using namespace libsbml;
+        Event *event = impl->document->getModel()->getEvent(eid);
+
+        if (impl->document->getLevel() < 3) {
+            throw std::runtime_error(
+                    "Roadrunner::getTriggerInitialValue failed, current SBML level and version does not have initialValue attribute in the trigger");
+        }
+
+        if (event == NULL) {
+            throw std::invalid_argument(
+                    "Roadrunner::getTriggerInitialValue failed, no event " + eid + " existed in the model");
+        }
+
+        Trigger *trigger = event->getTrigger();
+        if (trigger == NULL) {
+            throw std::invalid_argument(
+                    "Roadrunner::getTriggerInitialValue failed, given event " + eid + " does not have a trigger");
+        }
+
+        return trigger->getInitialValue();
     }
 
 
@@ -7831,6 +8375,16 @@ namespace rr {
             // reset();
             if ((impl->loadOpt.loadFlags & LoadSBMLOptions::NO_DEFAULT_SELECTIONS) == 0) {
                 createDefaultSelectionLists();
+            }
+
+            // Rules removed without regenerating get their values now, unless the
+            // symbol has been given a rule again since.
+            std::vector<RoadRunnerImpl::PendingRuleRemoval> pending;
+            pending.swap(impl->pendingRuleRemovals);
+            for (const auto &removal: pending) {
+                if (impl->document->getModel()->getRule(removal.vid) == nullptr) {
+                    applyRemovedRuleValues(removal.vid, removal.assignment, removal.useInitialValueAsCurrent);
+                }
             }
 
             if (reset) {

@@ -40,6 +40,7 @@
 */
 #ifndef rrc_apiH
 #define rrc_apiH
+#include <stdint.h>
 #include "rrc_exporter.h"
 #include "rrc_types.h"
 #include "rrc_utilities.h"
@@ -563,7 +564,7 @@ C_DECL_SPEC bool rrcCallConv setHasOnlySubstanceUnitsNoRegen(RRHandle handle, co
 
 
 /*!
- \brief Set initial amount for an existing species. Initial amount/concentration set before will be unset.
+ \brief Set initial amount for an existing species. Initial amount/concentration set before will be unset, and the model will be regenerated from the current set of initial values in the roadrunner object.
  \param[in] handle Handle to a RoadRunner instance
  \param[in] sid ID of the species
  \param[in] initAmount Initial amount to be set
@@ -573,7 +574,7 @@ C_DECL_SPEC bool rrcCallConv setHasOnlySubstanceUnitsNoRegen(RRHandle handle, co
 C_DECL_SPEC bool rrcCallConv setInitAmount(RRHandle handle, const char* sid, double initAmount);
 
 /*!
- \brief Set initial concentration for an existing species. Initial amount/concentration set before will be unset.
+ \brief Set initial concentration for an existing species. Initial amount/concentration set before will be unset, and the model will be regenerated from the current set of initial values in the roadrunner object.
  \param[in] handle Handle to a RoadRunner instance
  \param[in] sid ID of the species
  \param[in] initConcentration Initial concentration to be set
@@ -883,6 +884,46 @@ C_DECL_SPEC bool rrcCallConv removeRules(RRHandle handle, const char* vid);
  \ingroup edit
 */
 C_DECL_SPEC bool rrcCallConv removeRulesNoRegen(RRHandle handle, const char* vid);
+
+/*!
+ \brief Add an algebraic rule, 0 = formula, to the current model
+ \param[in] handle Handle to a RoadRunner instance
+ \param[in] id ID of the new rule, used to remove it again
+ \param[in] formula The math formula that the rule sets to zero
+ \return Returns false if the call fails, otherwise returns a true
+ \ingroup edit
+*/
+C_DECL_SPEC bool rrcCallConv addAlgebraicRule(RRHandle handle, const char* id, const char* formula);
+
+/*!
+ \brief Add an algebraic rule, 0 = formula, to the current model, without regenerating it
+		The last modification must regenerate for the modifications to take effect
+ \param[in] handle Handle to a RoadRunner instance
+ \param[in] id ID of the new rule, used to remove it again
+ \param[in] formula The math formula that the rule sets to zero
+ \return Returns false if the call fails, otherwise returns a true
+ \ingroup edit
+*/
+C_DECL_SPEC bool rrcCallConv addAlgebraicRuleNoRegen(RRHandle handle, const char* id, const char* formula);
+
+/*!
+ \brief Remove the algebraic rule with the given id or metaid from the current model
+ \param[in] handle Handle to a RoadRunner instance
+ \param[in] id ID of the algebraic rule
+ \return Returns false if the call fails, otherwise returns a true
+ \ingroup edit
+*/
+C_DECL_SPEC bool rrcCallConv removeAlgebraicRule(RRHandle handle, const char* id);
+
+/*!
+ \brief Remove the algebraic rule with the given id or metaid from the current model, without regenerating it
+		The last modification must regenerate for the modifications to take effect
+ \param[in] handle Handle to a RoadRunner instance
+ \param[in] id ID of the algebraic rule
+ \return Returns false if the call fails, otherwise returns a true
+ \ingroup edit
+*/
+C_DECL_SPEC bool rrcCallConv removeAlgebraicRuleNoRegen(RRHandle handle, const char* id);
 
 /*!
  \brief Add an event to the current model
@@ -2912,6 +2953,27 @@ C_DECL_SPEC bool rrcCallConv getuEE(RRHandle handle, const char* name, const cha
 // --------------------------------------------------------------------------------
 
 /*!
+ \brief Determine the current seed used by the random number generators
+
+ \param[in] handle Handle to a RoadRunner instance
+ \param[out] seed The value of the current seed, returned to the caller
+ \return Returns true if successful
+ \ingroup stochastic
+*/
+C_DECL_SPEC bool rrcCallConv getSeed(RRHandle handle, int64_t* seed);
+
+/*!
+ \brief Set the seed used by all random number generators, and the value of
+ the RANDOM_SEED configuration key. The model is reset after reseeding.
+
+ \param[in] handle Handle to a RoadRunner instance
+ \param[in] seed The seed to use; a negative value means a seed taken from the system clock
+ \return Returns true if successful
+ \ingroup stochastic
+*/
+C_DECL_SPEC bool rrcCallConv setSeed(RRHandle handle, int64_t seed);
+
+/*!
  \brief Carry out a time-course simulation using the Gillespie algorithm with
  variable step size. setTimeStart, setTimeEnd, etc are used to set the simulation
  characteristics.
@@ -3085,7 +3147,7 @@ C_DECL_SPEC RRCDataPtr rrcCallConv gillespieMeanSDOnGridEx(RRHandle handle, doub
 // --------------------------------------------------------------------------------
 
 /*!
- \brief Resets all variables of the model to their current initial values.
+ \brief Resets time, the floating species, and any variables that are changed by a rate rule in the model to their current initial values, as stored in the 'model' child of 'handle' object.
  Does not change the parameters.
 
  \param[in] handle Handle to a RoadRunner instance
@@ -3095,8 +3157,7 @@ C_DECL_SPEC RRCDataPtr rrcCallConv gillespieMeanSDOnGridEx(RRHandle handle, doub
 C_DECL_SPEC bool rrcCallConv reset(RRHandle handle);
 
 /*!
- \brief Resets all variables of all types in the model to their 
- current initial values.
+ \brief Resets all model elements (time, species, parameters, compartments, stoichiometries) to their current initial values, as stored in the 'model' child of the 'handle' object.
 
  \param[in] handle Handle to a RoadRunner instance
  \return Boolean indicating success
@@ -3105,8 +3166,7 @@ C_DECL_SPEC bool rrcCallConv reset(RRHandle handle);
 C_DECL_SPEC bool rrcCallConv resetAll(RRHandle handle);
 
 /*!
- \brief Resets the model to the state in which it was first loaded, including
- initial conditions, variables, and parameters.
+ \brief Resets all model elements (species, parameters, compartments, stoichiometries) to their current initial values, as stored in the 'handle' object, and sets 'time' to zero.  This discards any initial values set on the handle's model object.
 
  \param[in] handle Handle to a RoadRunner instance
  \return Boolean indicating success
@@ -3115,7 +3175,7 @@ C_DECL_SPEC bool rrcCallConv resetAll(RRHandle handle);
 C_DECL_SPEC bool rrcCallConv resetToOrigin(RRHandle handle);
 
 /*!
-\brief Resets all parameters of the model to their current initial values.
+\brief Resets all parameters of the model to their current initial values, as stored in the 'model' child of the 'handle' object.
 
 \param[in] handle Handle to a RoadRunner instance
 \return Boolean indicating success

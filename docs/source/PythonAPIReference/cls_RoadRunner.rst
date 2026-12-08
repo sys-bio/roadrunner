@@ -400,28 +400,23 @@ Model Access
 .. method:: RoadRunner.reset()
    :module: RoadRunner
 
-   Resets time, all floating species, and rates to their initial values.
-   Does NOT reset changed global parameters.
+   Resets time, all floating species, and rates to their initial values.  By default, resets time, floating species, and anything changed by a rate rule.  Other subsets of model elements can be reset by giving the function a bitwise combination of selection records, i.e. 'RoadRunner.reset(SelectionRecord.TIME | SelectionRecord.RATE)' to reset only time and elements controlled by a rate rule.  'SelectionRecord.ALL' will reset everything to roadrunner's current suite of initial values (overriding any differences between those values and the model's stored initial values).
    
 
 .. method:: RoadRunner.resetAll()
    :module: RoadRunner
 
-   Resets time, all floating species, and rates to their CURRENT initial values.
-   Also resets all global parameters back to the values they had when the model was first loaded.
-   "Current" initial values are set by using ``rr.setValue('init(S1)', 5)`` which sets a species 
-   named S1 to have current initial value of 5. Note it is NOT the initial values of when the model was first loaded in.
+   Resets all species, parameters, compartments, and stoichiometries to their CURRENT initial values, and sets time to zero.  Current initial values will include any initial values set using ``rr.model.setValue('init(x)')``, which can differ from the initial values used to create the model object.
 
 .. method:: RoadRunner.resetParameter()
    :module: RoadRunner
 
-   Resets only global parameters to their CURRENT initial values.
+   Resets only global parameters to their CURRENT initial values.  Current initial values will include any initial values set using ``rr.model.setValue('init(x)')``, which can differ from the initial values used to create the model object.
 
 .. method:: RoadRunner.resetToOrigin()
    :module: RoadRunner
 
-   Resets the model back to the state it was when FIRST loaded.
-   The scope of this reset includes all initial values and parameters (everything).
+   Resets the model back to the state it was when first loaded, plus any changes set using ``rr.setValue('init(x)')``.  Will not include any values set on the model, i.e. using ``rr.model.setValue('init(x)')``.  All model elements (species, parameters, compartments, stoichiometries) will be reset.
 
 .. method:: RoadRunner.setConfigurationXML(*args)
    :module: RoadRunner
@@ -775,6 +770,58 @@ Easy edit to the model without modifying and reloading sbml files.
    :param bool forceRegenerate: indicate whether the new model is regenerated after this function call
    
    
+.. method:: RoadRunner.addAlgebraicRule(id, formula, forceRegenerate)
+   :module: RoadRunner
+
+   Add an algebraic rule ('0 = formula') to the current model. Only linear rules are supported.
+   The symbol the rule determines is chosen when the model is regenerated, and can't be set
+   with setValue afterwards. If regenerating fails, for example because the rule isn't linear,
+   the rule is taken out of the model again and the error is raised.
+
+   The id is stored as the rule's id in SBML Level 3 Version 2 and later, and as its metaid in
+   earlier versions, which don't give algebraic rules an id.
+
+   >>> rr.addAlgebraicRule("total", "x + y - 10")
+
+   Rules that share their unknowns are solved together. If one of their coefficients is variable
+   ('constant=false'), the solution is written with Cramer's rule, whose formulas can grow with
+   the factorial of the number of rules. How fast they grow depends on how many coefficients are
+   not zero, so the limit is on the size of the formulas rather than on the number of rules: the
+   setting ``ALGEBRAIC_RULE_MAX_FORMULA_SIZE`` counts every number, symbol and operator. The
+   default, 1,000,000, accepts six rules whose 36 coefficients are all parameters, and many more
+   rules with only a few unknowns each. Raising it lets bigger systems load, but they take longer
+   to load and to simulate; 0 means no limit. The limit is checked whenever the model is compiled,
+   so set it before loading a model that already has algebraic rules, and before the regeneration
+   that compiles rules added with this function (this call with forceRegenerate set to True, or a
+   later call to regenerateModel). After a model is refused, raising the limit takes effect the
+   next time the model is loaded or regenerated:
+
+   :param str id: the ID of the new rule, used to remove it again
+   :param str formula: the math formula that the rule sets to zero
+   :param bool forceRegenerate: indicate whether the new model is regenerated after this function call
+
+   To set ALGEBRAIC_RULE_MAX_FORMULA_SIZE:
+
+   >>> roadrunner.Config.setValue(roadrunner.Config.ALGEBRAIC_RULE_MAX_FORMULA_SIZE, 5000000)
+
+
+.. method:: RoadRunner.removeAlgebraicRule(id, forceRegenerate)
+   :module: RoadRunner
+
+   Remove the algebraic rule with the given id or metaid from the current model.
+
+   >>> rr.removeAlgebraicRule("total")
+
+   :param str id: the id or metaid of the algebraic rule
+   :param bool forceRegenerate: indicate whether the new model is regenerated after this function call.
+
+
+.. method:: RoadRunner.getAlgebraicRuleIds()
+   :module: RoadRunner
+
+   The ids of the algebraic rules in the current model, using the metaid of a rule that has no id.
+
+
 .. method:: RoadRunner.addEvent(eid, useValuesFromTriggerTime, trigger, forceRegenerate)
    :module: RoadRunner
    
