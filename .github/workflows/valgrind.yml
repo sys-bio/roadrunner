@@ -151,7 +151,8 @@ jobs:
           -DBUILD_TESTS=ON \
           -DBUILD_RR_PLUGINS=ON \
           -DBUILD_PYTHON=OFF \
-          -DBUILD_EXAMPLES=ON
+          -DBUILD_EXAMPLES=ON \
+          -DRR_TEST_TIMEOUT=1000
 
       - name: Build and install RoadRunner
         shell: bash

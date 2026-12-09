@@ -666,15 +666,19 @@ namespace rr {
         // make forward the default steady state solver
         setSensitivitySolver("forward");
 
-        load(uriOrSBML, options);
-
         //Increase instance count..
         rrMtx.lock();
         mInstanceCount++; // static, so one thread at a time
         impl->mInstanceID = mInstanceCount;
         rrMtx.unlock();
 
-
+        // the destructor does not run if the constructor throws
+        try {
+            load(uriOrSBML, options);
+        } catch (...) {
+            delete impl;
+            throw;
+        }
     }
 
 
