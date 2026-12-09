@@ -11,6 +11,7 @@
 
 #pragma hdrstop
 #include "ASTNodeCodeGen.h"
+#include "ModelDataIRBuilder.h"
 #include "LLVMException.h"
 #include "rrOSSpecifics.h"
 #include "LLVMIncludes.h"
@@ -51,7 +52,7 @@ ASTNodeCodeGen::ASTNodeCodeGen(llvm::IRBuilder<> &builder,
         const ModelGeneratorContext& ctx, 
         llvm::Value *modelData) :
         builder(builder), resolver(resolver), ctx(ctx), modelData(modelData),
-        scalar_mode_(false)
+        scalarMode(false), useRootDifferences(false)
 {
 }
 
@@ -153,7 +154,7 @@ llvm::Value* ASTNodeCodeGen::codeGen(const libsbml::ASTNode* ast)
     case  AST_RELATIONAL_NEQ:
 		// AHu: For now I am unsure of what scalar mode is, and it was doing literally the same thing before,
 		// so I have factored out the code, and now they both call the same method.
-		if (scalar_mode_) {
+		if (scalarMode) {
 			result = applyScalarRelationalCodeGen(ast);
 		} else {
 			result = applyRelationalCodeGen(ast);
@@ -936,7 +937,7 @@ llvm::Value* ASTNodeCodeGen::applyScalarRelationalCodeGen(const libsbml::ASTNode
     if (!rr::Config::getBool(rr::Config::LOADSBMLOPTIONS_PERMISSIVE)) {
 		Value* left = toDouble(codeGen(ast->getLeftChild()));
 		Value* right = toDouble(codeGen(ast->getRightChild()));
-        return applyBinaryRelationalCodeGen(ast, left, right);
+        return rootDifferenceCodeGen(ast, left, right, applyBinaryRelationalCodeGen(ast, left, right));
     }
 
 	Value *result = 0;
@@ -948,7 +949,7 @@ llvm::Value* ASTNodeCodeGen::applyScalarRelationalCodeGen(const libsbml::ASTNode
 		Value *left = toDouble(codeGen(ast->getLeftChild()));
 		Value *right = toDouble(codeGen(ast->getRightChild()));
 		
-		result = applyBinaryRelationalCodeGen(ast, left, right);
+		result = rootDifferenceCodeGen(ast, left, right, applyBinaryRelationalCodeGen(ast, left, right));
 	} else {
 		/* There are multiple children, we can break the relations up by ANDing them together
 		 * e.g. 1 <= 2 <= 1 === (1 <= 2) && (2 <= 1). The AST tree for *LLVM* will end up like
@@ -982,6 +983,29 @@ llvm::Value* ASTNodeCodeGen::applyScalarRelationalCodeGen(const libsbml::ASTNode
 	//std::cout << "Passed assert" << std::endl;
 
     return result;
+}
+
+llvm::Value* ASTNodeCodeGen::rootDifferenceCodeGen(const libsbml::ASTNode* ast,
+        llvm::Value* left, llvm::Value* right, llvm::Value* result)
+{
+    const int leaf = useRootDifferences ? ctx.getRootDifferenceLeaf(ast) : -1;
+    if (leaf < 0)
+    {
+        return result;
+    }
+    ModelDataIRBuilder mdBuilder(modelData, ctx.getModelDataSymbols(), builder);
+    Value* rootDifference = mdBuilder.createLoad(BooleanLeafRootDifferences, leaf, "rootDifference");
+    // false when the stored difference is NaN
+    Value* atRoot = builder.CreateFCmpOEQ(builder.CreateFSub(left, right), rootDifference, "atRoot");
+    switch (ast->getType())
+    {
+    case AST_RELATIONAL_EQ:
+    case AST_RELATIONAL_GEQ:
+    case AST_RELATIONAL_LEQ:
+        return builder.CreateOr(result, atRoot);
+    default:
+        return builder.CreateAnd(result, builder.CreateNot(atRoot));
+    }
 }
 
 llvm::Value* ASTNodeCodeGen::applyLogicalCodeGen(const libsbml::ASTNode* ast)
@@ -1569,12 +1593,12 @@ static bool isNegative(const libsbml::ASTNode *ast)
 }
 
 ASTNodeCodeGenScalarTicket::ASTNodeCodeGenScalarTicket(ASTNodeCodeGen& gen, bool val, std::string n)
-    : z_(gen), v_(gen.scalar_mode_), n_(n) {
-    z_.scalar_mode_ = val;
+    : z_(gen), v_(gen.scalarMode), n_(n) {
+    z_.scalarMode = val;
 }
 
 ASTNodeCodeGenScalarTicket::~ASTNodeCodeGenScalarTicket() {
-    z_.scalar_mode_ = v_;
+    z_.scalarMode = v_;
 }
 
 

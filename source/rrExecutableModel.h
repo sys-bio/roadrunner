@@ -945,6 +945,15 @@ namespace rr {
          */
         virtual void getBooleanLeafRoots(double time, const double* y, double* gdot) {}
 
+        /**
+         * While set, the comparisons of event triggers at the given roots treat their sides as equal, as
+         * long as the difference of the sides is the one at the model's current time and state.
+         *
+         * @param rootsFound nonzero for each leaf whose root was found, of length getNumBooleanLeaves(),
+         * or null to compare normally again.
+         */
+        virtual void setBooleanLeavesAtRoot(const int* rootsFound) {}
+
         virtual double getNextPendingEventTime(bool pop) = 0;
 
         virtual int getPendingEventSize() = 0;

@@ -184,6 +184,7 @@ LLVMExecutableModel::LLVMExecutableModel() :
     eventAssignPtr(0),
     getPiecewiseTriggerPtr(0),
     getBooleanLeafPtr(0),
+    getBooleanLeafDifferencePtr(0),
     evalVolatileStoichPtr(0),
     resetRateRuleStoichPtr(0),
     evalConversionFactorPtr(0),
@@ -233,6 +234,7 @@ LLVMExecutableModel::LLVMExecutableModel(
     eventAssignPtr(modelResources->eventAssignPtr),
     getPiecewiseTriggerPtr(modelResources->getPiecewiseTriggerPtr),
     getBooleanLeafPtr(modelResources->getBooleanLeafPtr),
+    getBooleanLeafDifferencePtr(modelResources->getBooleanLeafDifferencePtr),
     evalVolatileStoichPtr(modelResources->evalVolatileStoichPtr),
     resetRateRuleStoichPtr(modelResources->resetRateRuleStoichPtr),
     evalConversionFactorPtr(modelResources->evalConversionFactorPtr),
@@ -305,6 +307,7 @@ LLVMExecutableModel::LLVMExecutableModel(std::istream& in, uint modelGeneratorOp
     eventAssignPtr = resources->eventAssignPtr;
     getPiecewiseTriggerPtr = resources->getPiecewiseTriggerPtr;
     getBooleanLeafPtr = resources->getBooleanLeafPtr;
+    getBooleanLeafDifferencePtr = resources->getBooleanLeafDifferencePtr;
     evalVolatileStoichPtr = resources->evalVolatileStoichPtr;
     resetRateRuleStoichPtr = resources->resetRateRuleStoichPtr;
     evalConversionFactorPtr = resources->evalConversionFactorPtr;
@@ -3008,6 +3011,16 @@ void  LLVMExecutableModel::getBooleanLeafRoots(double time, const double* y, dou
     modelData->floatingSpeciesAmountsAlias = savedFloatingSpeciesAmounts;
 
     return;
+}
+
+void LLVMExecutableModel::setBooleanLeavesAtRoot(const int* rootsFound)
+{
+    for (uint i = 0; i < modelData->numBooleanLeaves; ++i)
+    {
+        modelData->booleanLeafRootDifferences[i] = rootsFound && rootsFound[i]
+                ? getBooleanLeafDifferencePtr(modelData, i)
+                : std::numeric_limits<double>::quiet_NaN();
+    }
 }
 
 double LLVMExecutableModel::getNextPendingEventTime(bool pop)

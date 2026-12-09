@@ -74,7 +74,8 @@ static bool isAliasOrPointer(ModelDataFields f)
         "MultiSpeciesReferencesInitAlias",      // 34 (contiguous with the above)
      */
     return (f >= StateVector && f <= FloatingSpeciesAmountsAlias)
-        || (f >= MultiSpeciesReferencesAlias && f <= MultiSpeciesReferencesInitAlias);
+        || (f >= MultiSpeciesReferencesAlias && f <= MultiSpeciesReferencesInitAlias)
+        || f == BooleanLeafRootDifferences;
 }
 
 static bool isArray(ModelDataFields f)
@@ -686,6 +687,7 @@ llvm::StructType *ModelDataIRBuilder::createModelDataStructType(llvm::Module *mo
         elements.push_back(doublePtrType);    // 34     double*                  multiSpeciesReferencesInitAlias
 
         elements.push_back(csrSparsePtrType); // 35     dcsr_matrix              initStoichiometry;
+        elements.push_back(doublePtrType);    // 35a    double*                  booleanLeafRootDifferences;
 
         elements.push_back(ArrayType::get(doubleType, numIndCompartments));     // 36 CompartmentVolumes
         elements.push_back(ArrayType::get(doubleType, numInitCompartments));    // 37 initCompartmentVolumes

@@ -3080,3 +3080,169 @@ TEST_F(CVODEIntegratorTests, RootWhereAPiecewiseFunctionNeedsNothingButAnEventDo
     EXPECT_EQ(1, row[2]);
     EXPECT_EQ(2, leafStatistics(rr)["num_reinits"].getAs<std::int64_t>());
 }
+
+// ---- Triggers that are true at a single instant ----
+// The compared values are not output times of checkLeafEventCounts.
+
+TEST_F(CVODEIntegratorTests, EventWhoseTriggerIsTimeEqualToAValueFiresThere) {
+    RoadRunner rr(leafModelSBML(leafEvent("E", leafRelation("eq", "time", "2.73"))));
+    checkLeafEventCounts(rr, 1);
+
+    rr.setSelections(std::vector<std::string>{"time", "n"});
+    rr.getIntegrator()->setValue("variable_step_size", false);
+    resetAllValues(rr);
+    const ls::DoubleMatrix result = *rr.simulate(std::vector<double>{0.0, 2.7, 2.8, 4.0});
+    ASSERT_EQ(4u, result.numRows());
+    EXPECT_EQ(0, result(1, 1));
+    EXPECT_EQ(1, result(2, 1));
+}
+
+TEST_F(CVODEIntegratorTests, EventWhoseTriggerIsAWindowOfZeroWidthInTimeFires) {
+    const std::string trigger = leafLogical("and", {leafRelation("geq", "time", "2.73"),
+                                                    leafRelation("leq", "time", "2.73")});
+    RoadRunner rr(leafModelSBML(leafEvent("E", trigger)));
+    checkLeafEventCounts(rr, 1);
+}
+
+TEST_F(CVODEIntegratorTests, EventWhoseTriggerIsARisingValueEqualToAConstantFires) {
+    RoadRunner rr(leafModelSBML(leafEvent("E", leafRelation("eq", "X", "2.73"))));
+    checkLeafEventCounts(rr, 1);
+}
+
+// 10 - X falls through 6.37
+TEST_F(CVODEIntegratorTests, EventWhoseTriggerIsAFallingValueEqualToAConstantFires) {
+    const std::string trigger =
+            "<apply><eq/><apply><minus/><cn> 10 </cn><ci> X </ci></apply><cn> 6.37 </cn></apply>";
+    RoadRunner rr(leafModelSBML(leafEvent("E", trigger)));
+    checkLeafEventCounts(rr, 1);
+}
+
+// true at the start, false at one instant, then true again
+TEST_F(CVODEIntegratorTests, EventWhoseTriggerIsTimeNotEqualToAValueFiresAfterThatTime) {
+    RoadRunner rr(leafModelSBML(leafEvent("E", leafRelation("neq", "time", "2.73"), "n", "", true)));
+    checkLeafEventCounts(rr, 1);
+}
+
+TEST_F(CVODEIntegratorTests, EventWhoseTriggerIsAnEqualityAndAnInequalityFires) {
+    const std::string trigger = leafLogical("and", {leafRelation("eq", "time", "2.73"),
+                                                    leafRelation("gt", "X", "1")});
+    RoadRunner rr(leafModelSBML(leafEvent("E", trigger)));
+    checkLeafEventCounts(rr, 1);
+}
+
+TEST_F(CVODEIntegratorTests, EventWhoseTriggerHasTwoEqualitiesFiresAtEach) {
+    const std::string trigger = leafLogical("or", {leafRelation("eq", "time", "2.73"),
+                                                   leafRelation("eq", "time", "6.37")});
+    RoadRunner rr(leafModelSBML(leafEvent("E", trigger)));
+    checkLeafEventCounts(rr, 2);
+}
+
+// Strict comparisons with the same value are never both true.
+TEST_F(CVODEIntegratorTests, EventWhoseTriggerIsAnEmptyStrictWindowDoesNotFire) {
+    RoadRunner rr(leafModelSBML(leafEvent("E", leafWindow("2.73", "2.73", "time"))));
+    checkLeafEventCounts(rr, 0);
+}
+
+// both comparisons are true only at 2.73, where the booleans are equal
+TEST_F(CVODEIntegratorTests, EventWhoseTriggerComparesTwoComparisonsForEqualityFires) {
+    const std::string trigger = leafLogical("eq", {leafRelation("geq", "time", "2.73"),
+                                                   leafRelation("leq", "time", "2.73")});
+    RoadRunner rr(leafModelSBML(leafEvent("E", trigger)));
+    checkLeafEventCounts(rr, 1);
+}
+
+// the piecewise function jumps from -1 to 1 and is never 0
+TEST_F(CVODEIntegratorTests, EventWhoseTriggerIsEqualityWithAValueThatIsJumpedOverDoesNotFire) {
+    const std::string jump = branchPiecewise({{"<cn> 1 </cn>", leafRelation("gt", "time", "2.73")}},
+                                             "<cn> -1 </cn>");
+    RoadRunner rr(leafModelSBML(leafEvent("E", leafLogical("eq", {jump, "<cn> 0 </cn>"}))));
+    checkLeafEventCounts(rr, 0);
+}
+
+// E1 sets X to 5 and n to 1, so X == 2.73 is false when n > 0 becomes true for E2.
+TEST_F(CVODEIntegratorTests, EventWhoseTriggerIsAnEqualityDoesNotFireAfterAnAssignmentChangesTheValue) {
+    const std::string mathStart = "<math xmlns=\"http://www.w3.org/1998/Math/MathML\">";
+    const std::string first =
+            "      <event id=\"E1\" useValuesFromTriggerTime=\"true\">\n"
+            "        <trigger initialValue=\"false\" persistent=\"true\">" + mathStart +
+            leafRelation("eq", "X", "2.73") + "</math></trigger>\n"
+            "        <listOfEventAssignments>\n"
+            "          <eventAssignment variable=\"X\">" + mathStart + "<cn> 5 </cn></math></eventAssignment>\n"
+            "          <eventAssignment variable=\"n\">" + mathStart + "<cn> 1 </cn></math></eventAssignment>\n"
+            "        </listOfEventAssignments>\n"
+            "      </event>\n";
+    const std::string second = leafLogical("and", {leafRelation("eq", "X", "2.73"),
+                                                   leafRelation("gt", "n", "0")});
+    RoadRunner rr(leafModelSBML(first + leafEvent("E2", second, "m")));
+    checkLeafEventCounts(rr, 1, 0);
+}
+
+// ---- Errors logged for triggers that compare values exactly ----
+
+// What the Logger writes while loading the model of leafModelSBML with the events
+static std::string exactComparisonLog(const std::string &events) {
+    ScopedLoggerCapture capture;
+    Logger::setLevel(Logger::LOG_ERROR);
+    RoadRunner rr(leafModelSBML(events));
+    return capture.str();
+}
+
+static std::string exactComparisonMessage(const std::string &formula, const std::string &event,
+                                          const std::string &suggestion = R"(">=" or "<=")") {
+    return "Modeling error:  the comparison '" + formula + "' in the trigger of " + event +
+           " relies on an exact comparison.  Roadrunner is designed to handle this situation, but many "
+           "simulators are not, and your results therefore might not be reproducible.  Try using " +
+           suggestion + " instead.";
+}
+
+TEST_F(CVODEIntegratorTests, ExactComparisonWithAConstantIsLogged) {
+    const std::string log = exactComparisonLog(leafEvent("E0", leafRelation("eq", "X", "3")));
+    EXPECT_EQ(1, countOccurrences(log, exactComparisonMessage("X == 3", "event E0"))) << log;
+}
+
+TEST_F(CVODEIntegratorTests, ExactComparisonForInequalityIsLogged) {
+    const std::string log = exactComparisonLog(leafEvent("E0", leafRelation("neq", "X", "3"), "n", "", true));
+    EXPECT_EQ(1, countOccurrences(log, exactComparisonMessage("X != 3", "event E0", R"(">" or "<")"))) << log;
+}
+
+TEST_F(CVODEIntegratorTests, ExactComparisonOfTwoSymbolsIsLogged) {
+    const std::string trigger = leafLogical("eq", {"<ci> X </ci>", "<ci> n </ci>"});
+    const std::string log = exactComparisonLog(leafEvent("E0", trigger));
+    EXPECT_EQ(1, countOccurrences(log, exactComparisonMessage("X == n", "event E0"))) << log;
+}
+
+TEST_F(CVODEIntegratorTests, ExactComparisonInAnEventWithoutAnIdIsLogged) {
+    std::string event = leafEvent("E0", leafRelation("eq", "time", "2.73"));
+    const std::string id = " id=\"E0\"";
+    event.erase(event.find(id), id.size());
+    const std::string log = exactComparisonLog(event);
+    EXPECT_EQ(1, countOccurrences(log, exactComparisonMessage("time == 2.73", "an event"))) << log;
+}
+
+TEST_F(CVODEIntegratorTests, ExactComparisonIsLoggedForEachComparisonOfATrigger) {
+    const std::string trigger = leafLogical("and", {leafRelation("eq", "X", "3"), leafRelation("eq", "n", "2")});
+    const std::string log = exactComparisonLog(leafEvent("E0", trigger));
+    EXPECT_EQ(1, countOccurrences(log, exactComparisonMessage("X == 3", "event E0"))) << log;
+    EXPECT_EQ(1, countOccurrences(log, exactComparisonMessage("n == 2", "event E0"))) << log;
+}
+
+// X == 3 is exact; the comparison of its value with that of m > 0 is not
+TEST_F(CVODEIntegratorTests, ExactComparisonInsideABooleanComparisonIsLogged) {
+    const std::string trigger = leafLogical("eq", {leafRelation("eq", "X", "3"), leafRelation("gt", "m", "0")});
+    const std::string log = exactComparisonLog(leafEvent("E0", trigger));
+    EXPECT_EQ(1, countOccurrences(log, exactComparisonMessage("X == 3", "event E0"))) << log;
+    EXPECT_EQ(1, countOccurrences(log, "relies on an exact comparison")) << log;
+}
+
+TEST_F(CVODEIntegratorTests, ExactComparisonIsNotLoggedForBooleansOrOrderings) {
+    const std::string booleanPiecewise = branchPiecewise({{"<true/>", leafRelation("gt", "X", "1")}}, "<false/>");
+    const std::string events =
+            leafEvent("E0", leafLogical("eq", {"<ci> X </ci>", "<true/>"})) +
+            leafEvent("E1", leafLogical("neq", {"<false/>", "<ci> X </ci>"})) +
+            leafEvent("E2", leafLogical("eq", {leafRelation("gt", "X", "n"), leafRelation("gt", "m", "p")})) +
+            leafEvent("E3", leafLogical("eq", {"<ci> X </ci>", booleanPiecewise})) +
+            leafEvent("E4", leafRelation("geq", "X", "3")) +
+            leafEvent("E5", leafRelation("leq", "X", "3"));
+    const std::string log = exactComparisonLog(events);
+    EXPECT_EQ(0, countOccurrences(log, "relies on an exact comparison")) << log;
+}

@@ -136,6 +136,8 @@ namespace rrllvm {
                 "getPiecewiseTrigger"));
         modelResources->getBooleanLeafPtr = reinterpret_cast<GetBooleanLeafCodeGen::FunctionPtr>(lookupFunctionAddress(
                 "getBooleanLeaf"));
+        modelResources->getBooleanLeafDifferencePtr = reinterpret_cast<GetBooleanLeafDifferenceCodeGen::FunctionPtr>(lookupFunctionAddress(
+                "getBooleanLeafDifference"));
         modelResources->evalVolatileStoichPtr = reinterpret_cast<EvalVolatileStoichCodeGen::FunctionPtr>(lookupFunctionAddress(
                 "evalVolatileStoich"));
         modelResources->resetRateRuleStoichPtr = reinterpret_cast<ResetRateRuleStoichCodeGen::FunctionPtr>(lookupFunctionAddress(

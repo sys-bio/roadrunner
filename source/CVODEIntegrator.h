@@ -408,6 +408,13 @@ namespace rr {
         std::vector<unsigned char> eventStatus;
 
         /**
+         * Nonzero for each boolean leaf whose root was found where a trigger has an exact
+         * (in)equality test, such as that of time == 3.  Empty when there is no such root.
+         * applyEvents applies the events at the root and then after it.
+         */
+        std::vector<int> leavesAtRoot;
+
+        /**
          * The index of the branch that each piecewise function of the model took when CVODE was last
          * (re)initialized, which is when it takes the signs of its roots.
          */

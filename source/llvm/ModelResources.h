@@ -64,6 +64,7 @@ namespace rrllvm
         EventAssignCodeGen::FunctionPtr eventAssignPtr;
         GetPiecewiseTriggerCodeGen::FunctionPtr getPiecewiseTriggerPtr;
         GetBooleanLeafCodeGen::FunctionPtr getBooleanLeafPtr;
+        GetBooleanLeafDifferenceCodeGen::FunctionPtr getBooleanLeafDifferencePtr;
         EvalVolatileStoichCodeGen::FunctionPtr evalVolatileStoichPtr;
         ResetRateRuleStoichCodeGen::FunctionPtr resetRateRuleStoichPtr;
         EvalConversionFactorCodeGen::FunctionPtr evalConversionFactorPtr;

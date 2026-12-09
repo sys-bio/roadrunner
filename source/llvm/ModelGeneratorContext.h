@@ -18,6 +18,7 @@
 #include <sbml/Model.h>
 #include <sbml/SBMLDocument.h>
 #include <string>
+#include <map>
 #include <memory>
 #include <set>
 #include <utility>
@@ -152,6 +153,19 @@ namespace rrllvm {
 
         size_t getNumBooleanLeaves() const;
 
+        /**
+         * The leaf whose root is where the two sides of a comparison in an event trigger are equal: the
+         * comparison itself for an inequality, and a >= b for a == b and a != b.  -1 if there is none,
+         * which includes the comparisons that have a side whose value can jump.
+         */
+        int getRootDifferenceLeaf(const libsbml::ASTNode* comparison) const;
+
+        /**
+         * A copy of the math with the calls of user functions expanded, which the caller owns, if it
+         * has a comparison with a root difference leaf.  Null otherwise.
+         */
+        libsbml::ASTNode* expandForRootDifferences(const libsbml::ASTNode* math) const;
+
         Jit *getJitNonOwning() const;
 
         /**
@@ -206,8 +220,8 @@ namespace rrllvm {
 
         std::vector<const libsbml::KineticLaw*> mBooleanLeafKineticLaws;
 
-        // the kinetic law and the formula of each leaf, so that the same comparison is only a root once
-        std::set<std::pair<const libsbml::KineticLaw*, std::string> > mBooleanLeafKeys;
+        // the index of the leaf with each kinetic law and formula, so that the same comparison is only a root once
+        std::map<std::pair<const libsbml::KineticLaw*, std::string>, size_t> mBooleanLeafKeys;
 
         const LLVMModelDataSymbols *symbols;
 

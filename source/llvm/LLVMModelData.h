@@ -259,6 +259,12 @@ struct LLVMModelData
     rr::csr_matrix*                     initStoichiometry;                 // 35
 
     /**
+     * for each boolean leaf, the difference of its sides at the root that is being
+     * applied, or NaN.  length numBooleanLeaves, not part of data, not saved.
+     */
+    double*                             booleanLeafRootDifferences;        // 35a
+
+    /**
 	 * binary data layout:
      *
      * compartmentVolumes                [numIndCompartmentVolumes]
