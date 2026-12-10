@@ -379,6 +379,7 @@ namespace rr {
         variableStepPendingEvent = false;
         variableStepTimeEndEvent = false;
         variableStepEventTolerance = 0;
+        leavesAtRoot.clear();
 
         if (m) {
             create();
@@ -744,13 +745,13 @@ namespace rr {
             return false;
         };
 
-        // True when CVODE stopped at roots of event triggers, or of the relational leaves of event triggers and
-        // piecewise conditions, and nothing in the model changes there: no event is triggered, no event
+        // True when CVODE stopped at roots of event triggers, of the relational leaves of event triggers and
+        // piecewise conditions, or of the changes of piecewise triggers, and nothing in the model changes there: no event is triggered, no event
         // assignment is due, no trigger that a queued event depends on goes false, and no piecewise function
         // takes another branch.  The model is left at the root.
         auto rootChangesNothing = [&](double t) -> bool {
             const int numEvents = mModel->getNumEvents();
-            const int numRoots = numEvents + mModel->getNumBooleanLeaves();
+            const int numRoots = numEvents + mModel->getNumBooleanLeaves() + mModel->getNumPiecewiseTriggers();
             if (!mCVODE_Memory || numRoots == 0) {
                 return false;
             }
@@ -793,6 +794,53 @@ namespace rr {
                 return false;
             }
             return !mModel->eventAssignmentDue(t, previousStatus);
+        };
+
+        // Sets leavesAtRoot when the root that CVODE stopped at is one where a trigger has a value that
+        // it has neither before nor after.  The model is left at the root.
+        auto findLeavesAtRoot = [&](double t) {
+            leavesAtRoot.clear();
+            const int numEvents = mModel->getNumEvents();
+            const int numLeaves = mModel->getNumBooleanLeaves();
+            if (!mCVODE_Memory || numEvents == 0 || numLeaves == 0) {
+                return;
+            }
+            std::vector<int> rootsFound(numEvents + numLeaves + mModel->getNumPiecewiseTriggers(), 0);
+            if (CVodeGetRootInfo(mCVODE_Memory, &rootsFound[0]) != CV_SUCCESS) {
+                return;
+            }
+
+            assignResultsToModel();
+            mModel->setTime(t);
+
+            std::vector<unsigned char> after(numEvents);
+            std::vector<unsigned char> atRoot(numEvents);
+            mModel->getEventTriggers(after.size(), nullptr, &after[0]);
+            mModel->setBooleanLeavesAtRoot(&rootsFound[numEvents]);
+            mModel->getEventTriggers(atRoot.size(), nullptr, &atRoot[0]);
+            mModel->setBooleanLeavesAtRoot(nullptr);
+
+            for (int i = 0; i < numEvents; i++) {
+                if (atRoot[i] != eventStatus[i] && atRoot[i] != after[i]) {
+                    leavesAtRoot.assign(rootsFound.begin() + numEvents, rootsFound.begin() + numEvents + numLeaves);
+                    return;
+                }
+            }
+        };
+
+        // Is an event assignment due at a root, or just after it?
+        auto assignmentDueAtRoot = [&](double t) -> bool {
+            unsigned char *previousStatus = eventStatus.empty() ? nullptr : &eventStatus[0];
+            if (leavesAtRoot.empty()) {
+                return mModel->eventAssignmentDue(t, previousStatus);
+            }
+            mModel->setTime(t);
+            mModel->setBooleanLeavesAtRoot(&leavesAtRoot[0]);
+            bool due = mModel->eventAssignmentDue(t, previousStatus);
+            std::vector<unsigned char> atRoot(eventStatus.size());
+            mModel->getEventTriggers(atRoot.size(), nullptr, &atRoot[0]);
+            mModel->setBooleanLeavesAtRoot(nullptr);
+            return due || mModel->eventAssignmentDue(t, &atRoot[0]);
         };
 
         // set when a root found by CVODE changed nothing, so that the loop steps on without returning
@@ -854,7 +902,8 @@ namespace rr {
                 }
 
                 // CVODE is not reinitialized at such a root, and the next step of it continues from the root.
-                if (rootChangesNothing(timeEnd)) {
+                findLeavesAtRoot(timeEnd);
+                if (leavesAtRoot.empty() && rootChangesNothing(timeEnd)) {
                     skippedLeafRoot = true;
                     continue;
                 }
@@ -875,7 +924,7 @@ namespace rr {
                         && (timeEnd - timeStart > 2. * epsilon)) {
                         // only an event assignment has rows before and after it
                         assignResultsToModel();
-                        if (mModel->eventAssignmentDue(timeEnd, eventStatus.empty() ? nullptr : &eventStatus[0])) {
+                        if (assignmentDueAtRoot(timeEnd)) {
                             leaveEventsPendingAt(timeEnd);
                             if (listener) {
                                 listener->onTimeStep(this, mModel, timeEnd);
@@ -890,6 +939,8 @@ namespace rr {
                     if (listener) {
                         listener->onEvent(this, mModel, timeEnd);
                     }
+                } else {
+                    leavesAtRoot.clear();
                 }
             } else if (nResult == CV_SUCCESS || nResult == CV_TSTOP_RETURN) {
                 // copy integrator state std::vector into model
@@ -1093,8 +1144,9 @@ namespace rr {
 
         savePiecewiseBranches(mModel->getTime());
 
-        if (mModel->getNumEvents() + mModel->getNumBooleanLeaves() > 0) {
-            if ((err = CVodeRootInit(mCVODE_Memory, mModel->getNumEvents() + mModel->getNumBooleanLeaves(),
+        const int numRootFunctions = mModel->getNumEvents() + mModel->getNumBooleanLeaves() + mModel->getNumPiecewiseTriggers();
+        if (numRootFunctions > 0) {
+            if ((err = CVodeRootInit(mCVODE_Memory, numRootFunctions,
                                      cvodeEventAndPiecewiseRootFcn)) != CV_SUCCESS) {
                 handleCVODEError(err);
             }
@@ -1213,7 +1265,25 @@ namespace rr {
 
     void CVODEIntegrator::applyEvents(double timeEnd, std::vector<unsigned char> &previousEventStatus) {
         double *stateVector = mStateVector ? NV_DATA_S(mStateVector) : nullptr;
-        workCounters.numEvents += mModel->applyEvents(timeEnd, previousEventStatus.empty() ? nullptr : &previousEventStatus[0], stateVector, stateVector);
+        unsigned char *previousStatus = previousEventStatus.empty() ? nullptr : &previousEventStatus[0];
+
+        std::vector<unsigned char> atRootStatus;
+        if (!leavesAtRoot.empty()) {
+            // the events at the root
+            if (stateVector) {
+                mModel->setStateVector(stateVector);
+            }
+            mModel->setTime(timeEnd);
+            mModel->setBooleanLeavesAtRoot(&leavesAtRoot[0]);
+            workCounters.numEvents += mModel->applyEvents(timeEnd, previousStatus, stateVector, stateVector);
+            atRootStatus.resize(previousEventStatus.size());
+            mModel->getEventTriggers(atRootStatus.size(), nullptr, &atRootStatus[0]);
+            mModel->setBooleanLeavesAtRoot(nullptr);
+            leavesAtRoot.clear();
+            // the events after it, which follow from the triggers at the root
+            previousStatus = &atRootStatus[0];
+        }
+        workCounters.numEvents += mModel->applyEvents(timeEnd, previousStatus, stateVector, stateVector);
 
         if (timeEnd > mIntegrationStartTime) {
             mModel->setTime(timeEnd);
@@ -1436,6 +1506,8 @@ namespace rr {
         variableStepPendingEvent = false;
         variableStepTimeEndEvent = false;
         variableStepEventTolerance = 0;
+        leavesAtRoot.clear();
+        mModel->setBooleanLeavesAtRoot(nullptr);
 
         // apply any events that trigger before or at t0.
         // important NOT to set model time before we check get
@@ -1577,6 +1649,19 @@ namespace rr {
 
         if (model->getNumBooleanLeaves() > 0) {
             model->getBooleanLeafRoots(time, y, gout + model->getNumEvents());
+        }
+
+        // A piecewise trigger is +1 while it differs from its value at the last (re)initialization and -1
+        // while it does not, however many times it changed in between.
+        const int numTriggers = model->getNumPiecewiseTriggers();
+        if (numTriggers > 0) {
+            double* changed = gout + model->getNumEvents() + model->getNumBooleanLeaves();
+            model->getPiecewiseTriggerRoots(time, y, changed);
+            for (int i = 0; i < numTriggers; i++) {
+                const bool same = i < static_cast<int>(cvInstance->piecewiseBranches.size()) &&
+                                  changed[i] == cvInstance->piecewiseBranches[i];
+                changed[i] = same ? -1.0 : 1.0;
+            }
         }
 
         return CV_SUCCESS;

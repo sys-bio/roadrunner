@@ -20,6 +20,8 @@
 #include "Random.h"
 #include "JacobianSparsity.h"
 #include <chrono>
+#include <algorithm>
+#include <limits>
 #include <rrLogger.h>
 #include <rrUtils.h>
 #include <Poco/Mutex.h>
@@ -122,6 +124,7 @@ namespace rrllvm {
         dst->eventAssignPtr = src->eventAssignPtr;
         dst->getPiecewiseTriggerPtr = src->getPiecewiseTriggerPtr;
         dst->getBooleanLeafPtr = src->getBooleanLeafPtr;
+        dst->getBooleanLeafDifferencePtr = src->getBooleanLeafDifferencePtr;
         dst->evalVolatileStoichPtr = src->evalVolatileStoichPtr;
         dst->resetRateRuleStoichPtr = src->resetRateRuleStoichPtr;
         dst->evalConversionFactorPtr = src->evalConversionFactorPtr;
@@ -144,6 +147,7 @@ namespace rrllvm {
         EventAssignCodeGen(context).createFunction();
         GetPiecewiseTriggerCodeGen(context).createFunction();
         GetBooleanLeafCodeGen(context).createFunction();
+        GetBooleanLeafDifferenceCodeGen(context).createFunction();
         EvalVolatileStoichCodeGen(context).createFunction();
         ResetRateRuleStoichCodeGen(context).createFunction();
         EvalConversionFactorCodeGen(context).createFunction();
@@ -643,6 +647,8 @@ namespace rrllvm {
         modelData->numEvents = static_cast<uint>(symbols.getEventAttributes().size());
         modelData->numPiecewiseTriggers = numPiecewiseTriggers;
         modelData->numBooleanLeaves = numBooleanLeaves;
+        modelData->booleanLeafRootDifferences = (double*)calloc(numBooleanLeaves, sizeof(double));
+        std::fill_n(modelData->booleanLeafRootDifferences, numBooleanLeaves, std::numeric_limits<double>::quiet_NaN());
 
         // set the aliases to the offsets
         uint offset = 0;

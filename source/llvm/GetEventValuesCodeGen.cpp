@@ -52,7 +52,10 @@ llvm::Value* GetEventTriggerCodeGen::getMath(
 {
     const Trigger *trigger = event->getTrigger();
     const ASTNode* node =  trigger->getMath();
-    return astCodeGen.codeGenBoolean(node);
+    astCodeGen.enableRootDifferences();
+    // comparisons are matched to their leaves with the calls of user functions expanded
+    std::unique_ptr<ASTNode> expanded(node ? modelGenContext.expandForRootDifferences(node) : nullptr);
+    return astCodeGen.codeGenBoolean(expanded ? expanded.get() : node);
 }
 
 

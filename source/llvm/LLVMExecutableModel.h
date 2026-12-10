@@ -529,6 +529,8 @@ public:
 
     virtual void getBooleanLeafRoots(double time, const double* y, double* gdot) override;
 
+    virtual void setBooleanLeavesAtRoot(const int* rootsFound) override;
+
     virtual double getNextPendingEventTime(bool pop) override;
 
     virtual int getPendingEventSize() override;
@@ -745,6 +747,7 @@ private:
     EventAssignCodeGen::FunctionPtr eventAssignPtr;
     GetPiecewiseTriggerCodeGen::FunctionPtr getPiecewiseTriggerPtr;
     GetBooleanLeafCodeGen::FunctionPtr getBooleanLeafPtr;
+    GetBooleanLeafDifferenceCodeGen::FunctionPtr getBooleanLeafDifferencePtr;
     EvalVolatileStoichCodeGen::FunctionPtr evalVolatileStoichPtr;
     ResetRateRuleStoichCodeGen::FunctionPtr resetRateRuleStoichPtr;
     EvalConversionFactorCodeGen::FunctionPtr evalConversionFactorPtr;

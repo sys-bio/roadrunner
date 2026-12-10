@@ -15,6 +15,8 @@
 #include "Random.h"
 #include <iomanip>
 #include <iostream>
+#include <algorithm>
+#include <limits>
 #include "rrStringUtils.h"
 
 
@@ -224,6 +226,9 @@ LLVMModelData* LLVMModelData_from_save(std::istream& in)
 	rr::loadBinary(in, data->numBooleanLeaves);
 	rr::loadBinary(in, data->stateVectorSize);
 
+	data->booleanLeafRootDifferences = (double*)calloc(data->numBooleanLeaves, sizeof(double));
+	std::fill_n(data->booleanLeafRootDifferences, data->numBooleanLeaves, std::numeric_limits<double>::quiet_NaN());
+
 	//Load the stoichiometry matrix, and the frozen-init one alongside it
 	data->stoichiometry = rr::csr_matrix_new_from_binary(in);
 	data->initStoichiometry = rr::csr_matrix_new_from_binary(in);
@@ -299,6 +304,7 @@ void  LLVMModelData_free(LLVMModelData *data)
         csr_matrix_delete(data->stoichiometry);
         csr_matrix_delete(data->initStoichiometry);
         delete data->random;
+        ::free(data->booleanLeafRootDifferences);
         ::free(data);
     }
 }

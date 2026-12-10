@@ -60,6 +60,30 @@ namespace rrllvm
         const std::vector<libsbml::ASTNode*>* booleanLeaves;
     };
 
+    typedef double (*GetBooleanLeafDifferenceCodeGen_FunctionPtr)(LLVMModelData*, size_t);
+
+    /** @class GetBooleanLeafDifferenceCodeGen
+    * The left side minus the right side of a boolean leaf that is the root difference leaf of
+    * comparisons in event triggers.  NaN for the other leaves.
+    */
+    class GetBooleanLeafDifferenceCodeGen :
+        public CodeGenBase<GetBooleanLeafDifferenceCodeGen_FunctionPtr>
+    {
+    public:
+        GetBooleanLeafDifferenceCodeGen(const ModelGeneratorContext& mgc);
+        virtual ~GetBooleanLeafDifferenceCodeGen() {};
+
+        llvm::Value* codeGen();
+
+        typedef GetBooleanLeafDifferenceCodeGen_FunctionPtr FunctionPtr;
+
+        static const char* FunctionName;
+        static const char* IndexArgName;
+
+    private:
+        const std::vector<libsbml::ASTNode*>* booleanLeaves;
+    };
+
 } /* namespace rrllvm */
 
 #endif /* RRLLVMGetBooleanLeafCodeGen_H_ */

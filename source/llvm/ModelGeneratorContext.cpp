@@ -388,6 +388,14 @@ namespace rrllvm {
             }
         }
 
+        // The value of a floor or ceiling function jumps where its argument crosses an integer.  The value is a
+        // trigger, like the branch of a piecewise function, whose change the integrator takes as a root.
+        if ((node->getType() == libsbml::AST_FUNCTION_FLOOR || node->getType() == libsbml::AST_FUNCTION_CEILING) &&
+            node->getNumChildren() == 1) {
+            mPiecewiseTriggers.push_back(node->deepCopy());
+            mPiecewiseTriggerKineticLaws.push_back(kl);
+        }
+
         //Not 'else', since a piecewise function can have piecewise children.
         for (size_t c = 0; c < node->getNumChildren(); c++) {
             addPiecewiseBranchesFrom(node->getChild(c), kl);
@@ -418,6 +426,176 @@ namespace rrllvm {
         }
     }
 
+    static bool isEqualityNode(const libsbml::ASTNode* node)
+    {
+        return node->getType() == libsbml::AST_RELATIONAL_EQ || node->getType() == libsbml::AST_RELATIONAL_NEQ;
+    }
+
+    // Can the value of the math jump, other than by an event assignment?  A name is followed to its
+    // assignment rule, or to the kinetic law of its reaction.
+    static bool canJump(const libsbml::Model* model, const libsbml::ASTNode* node, std::set<std::string>& visited)
+    {
+        if (node->isBoolean()) {
+            return true;
+        }
+        switch (node->getType()) {
+        case libsbml::AST_FUNCTION:
+        case libsbml::AST_FUNCTION_PIECEWISE:
+        case libsbml::AST_FUNCTION_FLOOR:
+        case libsbml::AST_FUNCTION_CEILING:
+        case libsbml::AST_FUNCTION_QUOTIENT:
+        case libsbml::AST_FUNCTION_REM:
+        case libsbml::AST_FUNCTION_DELAY:
+        case libsbml::AST_FUNCTION_RATE_OF:
+        case libsbml::AST_DISTRIB_FUNCTION_UNIFORM:
+        case libsbml::AST_DISTRIB_FUNCTION_NORMAL:
+        case libsbml::AST_DISTRIB_FUNCTION_BERNOULLI:
+        case libsbml::AST_DISTRIB_FUNCTION_BINOMIAL:
+        case libsbml::AST_DISTRIB_FUNCTION_CAUCHY:
+        case libsbml::AST_DISTRIB_FUNCTION_CHISQUARE:
+        case libsbml::AST_DISTRIB_FUNCTION_EXPONENTIAL:
+        case libsbml::AST_DISTRIB_FUNCTION_GAMMA:
+        case libsbml::AST_DISTRIB_FUNCTION_LAPLACE:
+        case libsbml::AST_DISTRIB_FUNCTION_LOGNORMAL:
+        case libsbml::AST_DISTRIB_FUNCTION_POISSON:
+        case libsbml::AST_DISTRIB_FUNCTION_RAYLEIGH:
+            return true;
+        case libsbml::AST_NAME: {
+            const std::string name = node->getName();
+            if (!visited.insert(name).second) {
+                return false;
+            }
+            const libsbml::ASTNode* math = NULL;
+            const libsbml::Rule* rule = model->getAssignmentRule(name);
+            const libsbml::Reaction* reaction = model->getReaction(name);
+            if (rule != NULL) {
+                math = rule->getMath();
+            }
+            else if (reaction != NULL && reaction->getKineticLaw() != NULL) {
+                math = reaction->getKineticLaw()->getMath();
+            }
+            if (math == NULL) {
+                return false;
+            }
+            std::unique_ptr<libsbml::ASTNode> expanded(expandUserFunctionCalls(model, math, 0));
+            return !expanded || canJump(model, expanded.get(), visited);
+        }
+        default:
+            break;
+        }
+        for (unsigned int c = 0; c < node->getNumChildren(); c++) {
+            if (canJump(model, node->getChild(c), visited)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // A comparison of two values that cannot jump, so that they are equal where it changes.
+    static bool isCrossingComparison(const libsbml::Model* model, const libsbml::ASTNode* node)
+    {
+        if (!isRelationalNode(node) || node->getNumChildren() != 2) {
+            return false;
+        }
+        for (unsigned int c = 0; c < 2; c++) {
+            std::set<std::string> visited;
+            if (canJump(model, node->getChild(c), visited)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // The comparison whose root is where the sides of a crossing comparison are equal.  a == b and
+    // a != b have the same value on both sides of that point, so their root is that of a >= b.
+    static std::unique_ptr<libsbml::ASTNode> rootComparison(const libsbml::ASTNode* node)
+    {
+        std::unique_ptr<libsbml::ASTNode> result(node->deepCopy());
+        if (isEqualityNode(node)) {
+            result->setType(libsbml::AST_RELATIONAL_GEQ);
+        }
+        return result;
+    }
+
+    static std::string leafFormula(const libsbml::ASTNode* leaf)
+    {
+        char* formula = SBML_formulaToL3String(leaf);
+        std::string result = formula ? formula : "";
+        free(formula);
+        return result;
+    }
+
+    // Log an error for each == or != at and below node that does not compare booleans.
+    static void logExactComparisons(const libsbml::Model* model, const libsbml::ASTNode* node, const libsbml::Event* event)
+    {
+        if (isEqualityNode(node)) {
+            bool comparesBooleans = false;
+            for (unsigned int c = 0; c < node->getNumChildren(); c++) {
+                comparesBooleans = comparesBooleans || node->getChild(c)->returnsBoolean(model);
+            }
+            if (!comparesBooleans) {
+                rrLog(Logger::LOG_ERROR) << "Modeling error:  the comparison '" << leafFormula(node)
+                    << "' in the trigger of " << (event->isSetId() ? "event " + event->getId() : std::string("an event"))
+                    << " relies on an exact comparison.  Roadrunner is designed to handle this situation, but many "
+                    << "simulators are not, and your results therefore might not be reproducible.  Try using "
+                    << (node->getType() == libsbml::AST_RELATIONAL_EQ ? "\">=\" or \"<=\"" : "\">\" or \"<\"")
+                    << " instead.";
+            }
+        }
+        for (unsigned int c = 0; c < node->getNumChildren(); c++) {
+            logExactComparisons(model, node->getChild(c), event);
+        }
+    }
+
+    // Append the comparisons at and below node, including those inside other comparisons, and the
+    // root comparisons of the equalities, which are owned by rootComparisons.
+    static void addTriggerLeavesFrom(const libsbml::Model* model, const libsbml::ASTNode* node,
+        std::vector<const libsbml::ASTNode*>& leaves, std::vector<std::unique_ptr<libsbml::ASTNode> >& rootComparisons)
+    {
+        if (isRelationalNode(node)) {
+            leaves.push_back(node);
+            if (isEqualityNode(node) && isCrossingComparison(model, node)) {
+                rootComparisons.push_back(rootComparison(node));
+                leaves.push_back(rootComparisons.back().get());
+            }
+        }
+        for (unsigned int c = 0; c < node->getNumChildren(); c++) {
+            addTriggerLeavesFrom(model, node->getChild(c), leaves, rootComparisons);
+        }
+    }
+
+    int ModelGeneratorContext::getRootDifferenceLeaf(const libsbml::ASTNode* comparison) const
+    {
+        if (!isCrossingComparison(getModel(), comparison)) {
+            return -1;
+        }
+        const libsbml::KineticLaw* noKineticLaw = NULL;
+        auto found = mBooleanLeafKeys.find(std::make_pair(noKineticLaw, leafFormula(rootComparison(comparison).get())));
+        return found == mBooleanLeafKeys.end() ? -1 : static_cast<int>(found->second);
+    }
+
+    static bool hasRootDifferenceLeaf(const ModelGeneratorContext& context, const libsbml::ASTNode* node)
+    {
+        if (isRelationalNode(node) && context.getRootDifferenceLeaf(node) >= 0) {
+            return true;
+        }
+        for (unsigned int c = 0; c < node->getNumChildren(); c++) {
+            if (hasRootDifferenceLeaf(context, node->getChild(c))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    libsbml::ASTNode* ModelGeneratorContext::expandForRootDifferences(const libsbml::ASTNode* math) const
+    {
+        std::unique_ptr<libsbml::ASTNode> expanded(expandUserFunctionCalls(getModel(), math, 0));
+        if (!expanded || !hasRootDifferenceLeaf(*this, expanded.get())) {
+            return NULL;
+        }
+        return expanded.release();
+    }
+
     void ModelGeneratorContext::addBooleanLeavesFrom(const libsbml::ASTNode* node, std::vector<const libsbml::ASTNode*>& leaves)
     {
         if (node == NULL) {
@@ -434,13 +612,11 @@ namespace rrllvm {
 
     void ModelGeneratorContext::addBooleanLeaf(const libsbml::ASTNode* leaf, const libsbml::KineticLaw* kl)
     {
-        char* formula = SBML_formulaToL3String(leaf);
-        std::string key = formula ? formula : "";
-        free(formula);
+        std::string key = leafFormula(leaf);
         if (key.empty()) {
             key = "#" + std::to_string(mBooleanLeaves.size());
         }
-        if (mBooleanLeafKeys.insert(std::make_pair(kl, key)).second) {
+        if (mBooleanLeafKeys.insert(std::make_pair(std::make_pair(kl, key), mBooleanLeaves.size())).second) {
             mBooleanLeaves.push_back(leaf->deepCopy());
             mBooleanLeafKineticLaws.push_back(kl);
         }
@@ -460,14 +636,15 @@ namespace rrllvm {
                 rrLog(Logger::LOG_WARNING) << "Unable to expand a call of a user function in the trigger of event '" << event->getId() << "'.  A trigger that is true only within one step of the integrator may not be noticed by the simulator.";
                 continue;
             }
+            logExactComparisons(model, trigger, event);
+
             std::vector<const libsbml::ASTNode*> leaves;
-            addBooleanLeavesFrom(trigger, leaves);
+            std::vector<std::unique_ptr<libsbml::ASTNode> > rootComparisons;
+            addTriggerLeavesFrom(model, trigger, leaves, rootComparisons);
 
             std::set<std::string> distinct;
             for (size_t l = 0; l < leaves.size(); l++) {
-                char* formula = SBML_formulaToL3String(leaves[l]);
-                std::string key = formula ? formula : "";
-                free(formula);
+                std::string key = leafFormula(leaves[l]);
                 if (key.empty()) {
                     key = "#" + std::to_string(l);
                 }

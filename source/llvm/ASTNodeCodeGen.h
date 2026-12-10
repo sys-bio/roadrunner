@@ -38,6 +38,12 @@ public:
 
     llvm::Value* codeGenDouble(const libsbml::ASTNode* ast);
     llvm::Value* codeGenBoolean(const libsbml::ASTNode* ast);
+
+    /**
+     * Generate comparisons that treat their sides as equal while the difference of the sides is the
+     * one stored in the model data for their root.  Used for event triggers.
+     */
+    void enableRootDifferences() { useRootDifferences = true; }
 private:
     llvm::Value* codeGen(const libsbml::ASTNode* ast);
 
@@ -88,6 +94,10 @@ private:
     // JKM: NOTE: Not SBML-compliant, needed for idiosyncrasies in some legacy JDesigner models
     llvm::Value *applyScalarRelationalCodeGen(const libsbml::ASTNode *ast);
 
+    // the value of a comparison, given its sides and the result of comparing them
+    llvm::Value *rootDifferenceCodeGen(const libsbml::ASTNode *ast,
+        llvm::Value* left, llvm::Value* right, llvm::Value* result);
+
 	// Ahu: I made this just so that later we can have an interface for non-scalar relations
 	llvm::Value *applyRelationalCodeGen(const libsbml::ASTNode *ast);
 
@@ -129,7 +139,9 @@ private:
      */
     llvm::Module *getModule();
 
-    bool scalar_mode_;
+    bool scalarMode;
+
+    bool useRootDifferences;
 
     friend class ASTNodeCodeGenScalarTicket;
 };

@@ -3080,3 +3080,367 @@ TEST_F(CVODEIntegratorTests, RootWhereAPiecewiseFunctionNeedsNothingButAnEventDo
     EXPECT_EQ(1, row[2]);
     EXPECT_EQ(2, leafStatistics(rr)["num_reinits"].getAs<std::int64_t>());
 }
+
+// ---- Triggers that are true at a single instant ----
+// The compared values are not output times of checkLeafEventCounts.
+
+TEST_F(CVODEIntegratorTests, EventWhoseTriggerIsTimeEqualToAValueFiresThere) {
+    RoadRunner rr(leafModelSBML(leafEvent("E", leafRelation("eq", "time", "2.73"))));
+    checkLeafEventCounts(rr, 1);
+
+    rr.setSelections(std::vector<std::string>{"time", "n"});
+    rr.getIntegrator()->setValue("variable_step_size", false);
+    resetAllValues(rr);
+    const ls::DoubleMatrix result = *rr.simulate(std::vector<double>{0.0, 2.7, 2.8, 4.0});
+    ASSERT_EQ(4u, result.numRows());
+    EXPECT_EQ(0, result(1, 1));
+    EXPECT_EQ(1, result(2, 1));
+}
+
+TEST_F(CVODEIntegratorTests, EventWhoseTriggerIsAWindowOfZeroWidthInTimeFires) {
+    const std::string trigger = leafLogical("and", {leafRelation("geq", "time", "2.73"),
+                                                    leafRelation("leq", "time", "2.73")});
+    RoadRunner rr(leafModelSBML(leafEvent("E", trigger)));
+    checkLeafEventCounts(rr, 1);
+}
+
+TEST_F(CVODEIntegratorTests, EventWhoseTriggerIsARisingValueEqualToAConstantFires) {
+    RoadRunner rr(leafModelSBML(leafEvent("E", leafRelation("eq", "X", "2.73"))));
+    checkLeafEventCounts(rr, 1);
+}
+
+// 10 - X falls through 6.37
+TEST_F(CVODEIntegratorTests, EventWhoseTriggerIsAFallingValueEqualToAConstantFires) {
+    const std::string trigger =
+            "<apply><eq/><apply><minus/><cn> 10 </cn><ci> X </ci></apply><cn> 6.37 </cn></apply>";
+    RoadRunner rr(leafModelSBML(leafEvent("E", trigger)));
+    checkLeafEventCounts(rr, 1);
+}
+
+// true at the start, false at one instant, then true again
+TEST_F(CVODEIntegratorTests, EventWhoseTriggerIsTimeNotEqualToAValueFiresAfterThatTime) {
+    RoadRunner rr(leafModelSBML(leafEvent("E", leafRelation("neq", "time", "2.73"), "n", "", true)));
+    checkLeafEventCounts(rr, 1);
+}
+
+TEST_F(CVODEIntegratorTests, EventWhoseTriggerIsAnEqualityAndAnInequalityFires) {
+    const std::string trigger = leafLogical("and", {leafRelation("eq", "time", "2.73"),
+                                                    leafRelation("gt", "X", "1")});
+    RoadRunner rr(leafModelSBML(leafEvent("E", trigger)));
+    checkLeafEventCounts(rr, 1);
+}
+
+TEST_F(CVODEIntegratorTests, EventWhoseTriggerHasTwoEqualitiesFiresAtEach) {
+    const std::string trigger = leafLogical("or", {leafRelation("eq", "time", "2.73"),
+                                                   leafRelation("eq", "time", "6.37")});
+    RoadRunner rr(leafModelSBML(leafEvent("E", trigger)));
+    checkLeafEventCounts(rr, 2);
+}
+
+// Strict comparisons with the same value are never both true.
+TEST_F(CVODEIntegratorTests, EventWhoseTriggerIsAnEmptyStrictWindowDoesNotFire) {
+    RoadRunner rr(leafModelSBML(leafEvent("E", leafWindow("2.73", "2.73", "time"))));
+    checkLeafEventCounts(rr, 0);
+}
+
+// both comparisons are true only at 2.73, where the booleans are equal
+TEST_F(CVODEIntegratorTests, EventWhoseTriggerComparesTwoComparisonsForEqualityFires) {
+    const std::string trigger = leafLogical("eq", {leafRelation("geq", "time", "2.73"),
+                                                   leafRelation("leq", "time", "2.73")});
+    RoadRunner rr(leafModelSBML(leafEvent("E", trigger)));
+    checkLeafEventCounts(rr, 1);
+}
+
+// the piecewise function jumps from -1 to 1 and is never 0
+TEST_F(CVODEIntegratorTests, EventWhoseTriggerIsEqualityWithAValueThatIsJumpedOverDoesNotFire) {
+    const std::string jump = branchPiecewise({{"<cn> 1 </cn>", leafRelation("gt", "time", "2.73")}},
+                                             "<cn> -1 </cn>");
+    RoadRunner rr(leafModelSBML(leafEvent("E", leafLogical("eq", {jump, "<cn> 0 </cn>"}))));
+    checkLeafEventCounts(rr, 0);
+}
+
+// E1 sets X to 5 and n to 1, so X == 2.73 is false when n > 0 becomes true for E2.
+TEST_F(CVODEIntegratorTests, EventWhoseTriggerIsAnEqualityDoesNotFireAfterAnAssignmentChangesTheValue) {
+    const std::string mathStart = "<math xmlns=\"http://www.w3.org/1998/Math/MathML\">";
+    const std::string first =
+            "      <event id=\"E1\" useValuesFromTriggerTime=\"true\">\n"
+            "        <trigger initialValue=\"false\" persistent=\"true\">" + mathStart +
+            leafRelation("eq", "X", "2.73") + "</math></trigger>\n"
+            "        <listOfEventAssignments>\n"
+            "          <eventAssignment variable=\"X\">" + mathStart + "<cn> 5 </cn></math></eventAssignment>\n"
+            "          <eventAssignment variable=\"n\">" + mathStart + "<cn> 1 </cn></math></eventAssignment>\n"
+            "        </listOfEventAssignments>\n"
+            "      </event>\n";
+    const std::string second = leafLogical("and", {leafRelation("eq", "X", "2.73"),
+                                                   leafRelation("gt", "n", "0")});
+    RoadRunner rr(leafModelSBML(first + leafEvent("E2", second, "m")));
+    checkLeafEventCounts(rr, 1, 0);
+}
+
+// ---- Errors logged for triggers that compare values exactly ----
+
+// What the Logger writes while loading the model of leafModelSBML with the events
+static std::string exactComparisonLog(const std::string &events) {
+    ScopedLoggerCapture capture;
+    Logger::setLevel(Logger::LOG_ERROR);
+    RoadRunner rr(leafModelSBML(events));
+    return capture.str();
+}
+
+static std::string exactComparisonMessage(const std::string &formula, const std::string &event,
+                                          const std::string &suggestion = R"(">=" or "<=")") {
+    return "Modeling error:  the comparison '" + formula + "' in the trigger of " + event +
+           " relies on an exact comparison.  Roadrunner is designed to handle this situation, but many "
+           "simulators are not, and your results therefore might not be reproducible.  Try using " +
+           suggestion + " instead.";
+}
+
+TEST_F(CVODEIntegratorTests, ExactComparisonWithAConstantIsLogged) {
+    const std::string log = exactComparisonLog(leafEvent("E0", leafRelation("eq", "X", "3")));
+    EXPECT_EQ(1, countOccurrences(log, exactComparisonMessage("X == 3", "event E0"))) << log;
+}
+
+TEST_F(CVODEIntegratorTests, ExactComparisonForInequalityIsLogged) {
+    const std::string log = exactComparisonLog(leafEvent("E0", leafRelation("neq", "X", "3"), "n", "", true));
+    EXPECT_EQ(1, countOccurrences(log, exactComparisonMessage("X != 3", "event E0", R"(">" or "<")"))) << log;
+}
+
+TEST_F(CVODEIntegratorTests, ExactComparisonOfTwoSymbolsIsLogged) {
+    const std::string trigger = leafLogical("eq", {"<ci> X </ci>", "<ci> n </ci>"});
+    const std::string log = exactComparisonLog(leafEvent("E0", trigger));
+    EXPECT_EQ(1, countOccurrences(log, exactComparisonMessage("X == n", "event E0"))) << log;
+}
+
+TEST_F(CVODEIntegratorTests, ExactComparisonInAnEventWithoutAnIdIsLogged) {
+    std::string event = leafEvent("E0", leafRelation("eq", "time", "2.73"));
+    const std::string id = " id=\"E0\"";
+    event.erase(event.find(id), id.size());
+    const std::string log = exactComparisonLog(event);
+    EXPECT_EQ(1, countOccurrences(log, exactComparisonMessage("time == 2.73", "an event"))) << log;
+}
+
+TEST_F(CVODEIntegratorTests, ExactComparisonIsLoggedForEachComparisonOfATrigger) {
+    const std::string trigger = leafLogical("and", {leafRelation("eq", "X", "3"), leafRelation("eq", "n", "2")});
+    const std::string log = exactComparisonLog(leafEvent("E0", trigger));
+    EXPECT_EQ(1, countOccurrences(log, exactComparisonMessage("X == 3", "event E0"))) << log;
+    EXPECT_EQ(1, countOccurrences(log, exactComparisonMessage("n == 2", "event E0"))) << log;
+}
+
+// X == 3 is exact; the comparison of its value with that of m > 0 is not
+TEST_F(CVODEIntegratorTests, ExactComparisonInsideABooleanComparisonIsLogged) {
+    const std::string trigger = leafLogical("eq", {leafRelation("eq", "X", "3"), leafRelation("gt", "m", "0")});
+    const std::string log = exactComparisonLog(leafEvent("E0", trigger));
+    EXPECT_EQ(1, countOccurrences(log, exactComparisonMessage("X == 3", "event E0"))) << log;
+    EXPECT_EQ(1, countOccurrences(log, "relies on an exact comparison")) << log;
+}
+
+TEST_F(CVODEIntegratorTests, ExactComparisonIsNotLoggedForBooleansOrOrderings) {
+    const std::string booleanPiecewise = branchPiecewise({{"<true/>", leafRelation("gt", "X", "1")}}, "<false/>");
+    const std::string events =
+            leafEvent("E0", leafLogical("eq", {"<ci> X </ci>", "<true/>"})) +
+            leafEvent("E1", leafLogical("neq", {"<false/>", "<ci> X </ci>"})) +
+            leafEvent("E2", leafLogical("eq", {leafRelation("gt", "X", "n"), leafRelation("gt", "m", "p")})) +
+            leafEvent("E3", leafLogical("eq", {"<ci> X </ci>", booleanPiecewise})) +
+            leafEvent("E4", leafRelation("geq", "X", "3")) +
+            leafEvent("E5", leafRelation("leq", "X", "3"));
+    const std::string log = exactComparisonLog(events);
+    EXPECT_EQ(0, countOccurrences(log, "relies on an exact comparison")) << log;
+}
+
+// ---- Floor and ceiling functions, whose values jump where their argument crosses an integer ----
+
+// MathML of fn(time + 0.5), whose value jumps at 0.5, 1.5, 2.5, ...  The fn is floor or ceiling.
+static std::string jumpingTime(const std::string &fn) {
+    return "<apply><" + fn + "/><apply><plus/>" + LeafTimeMath + "<cn> 0.5 </cn></apply></apply>";
+}
+
+// the final S of a simulation from 0 of the given duration, with 50 fixed steps or with variable steps
+static double finalSpeciesS(RoadRunner &rr, bool variableStep, double duration,
+                            double relativeTolerance = 1e-10, double absoluteTolerance = 1e-12) {
+    rr.setSelections(std::vector<std::string>{"time", "S"});
+    rr.getIntegrator()->setValue("relative_tolerance", relativeTolerance);
+    rr.getIntegrator()->setValue("absolute_tolerance", absoluteTolerance);
+    if (variableStep) {
+        const ls::DoubleMatrix result = simulateVariableStep(rr, 0, duration);
+        return result(result.numRows() - 1, 1);
+    }
+    rr.getIntegrator()->setValue("variable_step_size", false);
+    const ls::DoubleMatrix result = *rr.simulate(0, duration, 51);
+    return result(result.numRows() - 1, 1);
+}
+
+// S' = fn(time + 0.5), as a rate rule and as a kinetic law, integrated to 9.9, crossing 10 jumps.
+static void checkJumpingTimeRate(const std::string &fn, double expectedS) {
+    const std::string rate = jumpingTime(fn);
+    for (bool reaction : {false, true}) {
+        for (bool variableStep : {false, true}) {
+            SCOPED_TRACE(std::string(reaction ? "kinetic law" : "rate rule") + (variableStep ? ", variable step" : ", fixed step"));
+            RoadRunner rr(reaction ? branchReactionModel(rate, "", "") : branchRateRuleModel(rate));
+            EXPECT_NEAR(expectedS, finalSpeciesS(rr, variableStep, 9.9), 1e-6);
+            if (!variableStep) {
+                EXPECT_EQ(10, leafStatistics(rr)["num_reinits"].getAs<std::int64_t>());
+            }
+        }
+    }
+}
+
+// the integral of ceiling(time + 0.5) from 0 to 9.9
+TEST_F(CVODEIntegratorTests, CeilingOfTimeInARateIsIntegratedAcrossEachJump) {
+    checkJumpingTimeRate("ceiling", 58.9);
+}
+
+// the integral of floor(time + 0.5) from 0 to 9.9
+TEST_F(CVODEIntegratorTests, FloorOfTimeInARateIsIntegratedAcrossEachJump) {
+    checkJumpingTimeRate("floor", 49.0);
+}
+
+// The jumping value is in an assignment rule that the rate rule uses.
+TEST_F(CVODEIntegratorTests, CeilingInAnAssignmentRuleIsIntegratedAcrossEachJump) {
+    const std::string rule = "      <assignmentRule variable=\"f\"><math xmlns=\"http://www.w3.org/1998/Math/MathML\">" +
+                             jumpingTime("ceiling") + "</math></assignmentRule>\n";
+    RoadRunner rr(branchRateRuleModel("<ci> f </ci>", R"(<parameter id="f" value="0" constant="false"/>)", "", rule));
+    EXPECT_NEAR(58.9, finalSpeciesS(rr, false, 9.9), 1e-6);
+    EXPECT_EQ(10, leafStatistics(rr)["num_reinits"].getAs<std::int64_t>());
+}
+
+// The jumping value is that of the argument of a function of the model, not of time.
+TEST_F(CVODEIntegratorTests, CeilingInAFunctionDefinitionIsIntegratedAcrossEachJump) {
+    const std::string function = R"(
+    <listOfFunctionDefinitions>
+      <functionDefinition id="up"><math xmlns="http://www.w3.org/1998/Math/MathML">
+        <lambda><bvar><ci> z </ci></bvar><apply><ceiling/><apply><plus/><ci> z </ci><cn> 0.5 </cn></apply></apply></lambda>
+      </math></functionDefinition>
+    </listOfFunctionDefinitions>)";
+    std::string sbml = branchRateRuleModel("<apply><ci> up </ci>" + LeafTimeMath + "</apply>");
+    const std::string marker = "<listOfParameters>";
+    sbml.insert(sbml.find(marker), function.substr(1) + "\n    ");
+    RoadRunner rr(sbml);
+    EXPECT_NEAR(58.9, finalSpeciesS(rr, false, 9.9), 1e-6);
+    EXPECT_EQ(10, leafStatistics(rr)["num_reinits"].getAs<std::int64_t>());
+}
+
+// The rate of Y is -(fn(10.5 Y) + offset) / 10, which changes where 10.5 Y crosses an integer going down.
+static std::string decayWithJumps(const std::string &fn, const std::string &offset) {
+    const std::string rate = "<apply><minus/><apply><divide/><apply><plus/><apply><" + fn + "/><apply><times/><cn> 10.5 </cn><ci> Y </ci></apply></apply><cn> " + offset + " </cn></apply><cn> 10 </cn></apply></apply>";
+    const std::string rule = "      <rateRule variable=\"Y\"><math xmlns=\"http://www.w3.org/1998/Math/MathML\">" + rate + "</math></rateRule>\n";
+    return branchRateRuleModel("<cn> 0 </cn>", R"(<parameter id="Y" value="1" constant="false"/>)", "", rule);
+}
+
+// The exact value of Y(2) of the rate -ceiling(10.5 Y) / 10, which is also that of -(floor(10.5 Y) + 1) / 10.
+// It is found from the times at which 10.5 Y reaches 10, 9, ..., 1.
+static double exactDecayWithJumps() {
+    double t = 0.0, y = 1.0;
+    for (int k = 11; k >= 1; k--) {
+        const double next = (k - 1) / 10.5;
+        const double rate = k / 10.0;
+        const double dt = (y - next) / rate;
+        if (t + dt >= 2.0) {
+            return y - rate * (2.0 - t);
+        }
+        t += dt;
+        y = next;
+    }
+    return 0.0;
+}
+
+// SBML test suite case 00197, from sys-bio/roadrunner#1499.
+TEST_F(CVODEIntegratorTests, CeilingOfAVariableInARateIsIntegratedAcrossEachJump) {
+    const double exact = exactDecayWithJumps();
+    ASSERT_NEAR(0.0832783618, exact, 1e-9);
+
+    struct Case { double rtol, atol; bool variableStep; };
+    for (const Case &c : {Case{1e-6, 1e-12, false}, Case{1e-6, 1e-10, false}, Case{1e-7, 1e-12, false},
+                          Case{1e-7, 1e-10, false}, Case{1e-7, 1e-10, true}}) {
+        SCOPED_TRACE("rtol " + std::to_string(c.rtol) + ", atol " + std::to_string(c.atol) +
+                     (c.variableStep ? ", variable step" : ", fixed step"));
+        RoadRunner rr(decayWithJumps("ceiling", "0"));
+        rr.getIntegrator()->setValue("relative_tolerance", c.rtol);
+        rr.getIntegrator()->setValue("absolute_tolerance", c.atol);
+        rr.setSelections(std::vector<std::string>{"time", "Y"});
+        ls::DoubleMatrix result;
+        if (c.variableStep) {
+            result = simulateVariableStep(rr, 0, 2);
+        } else {
+            rr.getIntegrator()->setValue("variable_step_size", false);
+            result = *rr.simulate(0, 2, 51);
+        }
+        EXPECT_NEAR(exact, result(result.numRows() - 1, 1), 50 * c.rtol * exact);
+        EXPECT_EQ(10, leafStatistics(rr)["num_reinits"].getAs<std::int64_t>());
+    }
+}
+
+// The same decay with floor(10.5 Y) + 1, which differs from the ceiling only where 10.5 Y is an integer.
+TEST_F(CVODEIntegratorTests, FloorOfAVariableInARateIsIntegratedAcrossEachJump) {
+    const double exact = exactDecayWithJumps();
+    for (bool variableStep : {false, true}) {
+        SCOPED_TRACE(variableStep ? "variable step" : "fixed step");
+        RoadRunner rr(decayWithJumps("floor", "1"));
+        rr.setSelections(std::vector<std::string>{"time", "Y"});
+        ls::DoubleMatrix result;
+        if (variableStep) {
+            result = simulateVariableStep(rr, 0, 2);
+        } else {
+            rr.getIntegrator()->setValue("variable_step_size", false);
+            result = *rr.simulate(0, 2, 51);
+        }
+        EXPECT_NEAR(exact, result(result.numRows() - 1, 1), 50 * 1e-6 * exact);
+        EXPECT_EQ(10, leafStatistics(rr)["num_reinits"].getAs<std::int64_t>());
+    }
+}
+
+// The negative of the floor decay: Z = -Y, so that 10.5 Z rises through -10, -9, ..., -1, where the ceiling
+// changes just above each integer, and 10.5 Z is exactly -9 at the second jump.
+TEST_F(CVODEIntegratorTests, CeilingOfAVariableRisingThroughNegativeIntegersIsIntegratedAcrossEachJump) {
+    const std::string rate = "<apply><divide/><apply><minus/><cn> 1 </cn><apply><ceiling/><apply><times/><cn> 10.5 </cn><ci> Z </ci></apply></apply></apply><cn> 10 </cn></apply>";
+    const std::string rule = "      <rateRule variable=\"Z\"><math xmlns=\"http://www.w3.org/1998/Math/MathML\">" + rate + "</math></rateRule>\n";
+    const double exact = -exactDecayWithJumps();
+    for (bool variableStep : {false, true}) {
+        SCOPED_TRACE(variableStep ? "variable step" : "fixed step");
+        RoadRunner rr(branchRateRuleModel("<cn> 0 </cn>", R"(<parameter id="Z" value="-1" constant="false"/>)", "", rule));
+        rr.setSelections(std::vector<std::string>{"time", "Z"});
+        ls::DoubleMatrix result;
+        if (variableStep) {
+            result = simulateVariableStep(rr, 0, 2);
+        } else {
+            rr.getIntegrator()->setValue("variable_step_size", false);
+            result = *rr.simulate(0, 2, 51);
+        }
+        EXPECT_NEAR(exact, result(result.numRows() - 1, 1), 50 * 1e-6 * -exact);
+        EXPECT_EQ(10, leafStatistics(rr)["num_reinits"].getAs<std::int64_t>());
+    }
+}
+
+// The rate is 1e-6 * fn(10 time + 0.5), which jumps 99 times before 9.9.  The tolerances are so loose that
+// the error test never limits the steps of CVODE, which then cross many jumps at once, an even number of them
+// for some steps.  Each jump still has to be found, so CVODE is reinitialized 99 times.
+TEST_F(CVODEIntegratorTests, FloorAndCeilingJumpsAreFoundWhenAStepCrossesSeveralOfThem) {
+    const std::string argument = "<apply><plus/><apply><times/><cn> 10 </cn>" + LeafTimeMath + "</apply><cn> 0.5 </cn></apply>";
+    for (const std::string fn : {"floor", "ceiling"}) {
+        const std::string rate = "<apply><times/><cn> 0.000001 </cn><apply><" + fn + "/>" + argument + "</apply></apply>";
+        for (bool reaction : {false, true}) {
+            for (bool variableStep : {false, true}) {
+                SCOPED_TRACE(fn + (reaction ? ", kinetic law" : ", rate rule") + (variableStep ? ", variable step" : ", fixed step"));
+                RoadRunner rr(reaction ? branchReactionModel(rate, "", "") : branchRateRuleModel(rate));
+                finalSpeciesS(rr, variableStep, 9.9, 1e-1, 1.0);
+                EXPECT_EQ(99, leafStatistics(rr)["num_reinits"].getAs<std::int64_t>());
+            }
+        }
+    }
+}
+
+// The argument of the floor touches 1 at time 1 and does not cross it, so the value does not change
+// (except at that instant) and CVODE is not reinitialized.
+TEST_F(CVODEIntegratorTests, FloorWhoseArgumentTouchesAnIntegerAddsNoReinitialization) {
+    const std::string argument = "<apply><minus/><cn> 1 </cn><apply><power/><apply><minus/>" + LeafTimeMath +
+                                 "<cn> 1 </cn></apply><cn> 2 </cn></apply></apply>";
+    RoadRunner rr(branchRateRuleModel("<apply><floor/>" + argument + "</apply>"));
+    EXPECT_NEAR(0.0, finalSpeciesS(rr, false, 1.9), 1e-9);
+    EXPECT_EQ(0, leafStatistics(rr)["num_reinits"].getAs<std::int64_t>());
+}
+
+// A floor or a ceiling whose argument is a constant never changes.
+TEST_F(CVODEIntegratorTests, FloorAndCeilingOfConstantsAddNoReinitialization) {
+    RoadRunner rr(branchRateRuleModel("<apply><plus/><apply><floor/><cn> 2.5 </cn></apply><apply><ceiling/><cn> 3 </cn></apply></apply>"));
+    EXPECT_NEAR(50.0, finalSpeciesS(rr, false, 10), 1e-9);
+    EXPECT_EQ(0, leafStatistics(rr)["num_reinits"].getAs<std::int64_t>());
+}

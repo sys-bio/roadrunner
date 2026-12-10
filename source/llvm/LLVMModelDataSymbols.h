@@ -76,6 +76,7 @@ enum ModelDataFields {
     MultiSpeciesReferencesInitAlias,          // 34
 
     InitStoichiometry,                        // 35
+    BooleanLeafRootDifferences,               // 35a
 
     CompartmentVolumes,                       // 36
     InitCompartmentVolumes,                   // 37
