@@ -977,19 +977,20 @@ namespace {
         auto promise = std::make_shared<std::promise<std::unique_ptr<RoadRunner>>>();
         std::future<std::unique_ptr<RoadRunner>> loaded = promise->get_future();
         std::string sbml = chainSBML(ruleLevel);
-        std::thread([promise, sbml]() {
+        std::thread loader([promise, sbml]() {
             try {
                 promise->set_value(std::make_unique<RoadRunner>(sbml));
             } catch (...) {
                 promise->set_exception(std::current_exception());
             }
-        }).detach();
+        });
         if (loaded.wait_for(limit) != std::future_status::ready) {
             std::cerr << "Loading a chain of " << ChainLevels << " initial assignments took more than "
                       << limit.count() << " s; the initial value code is not generated once per symbol."
                       << std::endl;
             std::_Exit(EXIT_FAILURE);
         }
+        loader.join();
         return loaded.get();
     }
 

@@ -29,6 +29,8 @@ set(SBMLTestSuiteRoot "${CMAKE_CURRENT_SOURCE_DIR}/sbml-test-suite")
 set(SBMLTestSuiteSemantic "${SBMLTestSuiteRoot}/semantic")
 set(SBMLTestSuiteStochastic "${SBMLTestSuiteRoot}/stochastic")
 
+set(RR_TEST_TIMEOUT 500 CACHE STRING "Timeout in seconds for each C++ test")
+
 # Adds a new executable cmake target to cmake. Links to roadrunner via the c api. Links gtest.
 # Parameters:
 #   - TEST_TARGET: name of the binary
@@ -89,7 +91,7 @@ function(add_test_executable TEST_TARGET OUT_VARIABLE)
             DISCOVERY_MODE PRE_TEST
             DISCOVERY_TIMEOUT 500
             PROPERTIES
-            TIMEOUT 500
+            TIMEOUT ${RR_TEST_TIMEOUT}
             ENVIRONMENT "${TEST_ENV_VARS}"
     )
 

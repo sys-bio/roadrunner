@@ -272,10 +272,12 @@ TEST_P(SparseDQJacobianTests, CvodeSimulatesTheSame) {
         libsbml::Trigger *trigger = e->createTrigger();
         trigger->setInitialValue(false);
         trigger->setPersistent(true);
-        trigger->setMath(libsbml::SBML_parseL3Formula("S1 < 0.5"));
+        std::unique_ptr<libsbml::ASTNode> triggerMath(libsbml::SBML_parseL3Formula("S1 < 0.5"));
+        trigger->setMath(triggerMath.get());
         libsbml::EventAssignment *ea = e->createEventAssignment();
         ea->setVariable("S1");
-        ea->setMath(libsbml::SBML_parseL3Formula("S1 + 2"));
+        std::unique_ptr<libsbml::ASTNode> assignmentMath(libsbml::SBML_parseL3Formula("S1 + 2"));
+        ea->setMath(assignmentMath.get());
         models.push_back({"event", b.sbml()});
     }
     for (const auto &[name, sbml]: models) {
