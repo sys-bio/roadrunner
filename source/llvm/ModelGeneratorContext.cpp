@@ -388,6 +388,14 @@ namespace rrllvm {
             }
         }
 
+        // The value of a floor or ceiling function jumps where its argument crosses an integer.  The value is a
+        // trigger, like the branch of a piecewise function, whose change the integrator takes as a root.
+        if ((node->getType() == libsbml::AST_FUNCTION_FLOOR || node->getType() == libsbml::AST_FUNCTION_CEILING) &&
+            node->getNumChildren() == 1) {
+            mPiecewiseTriggers.push_back(node->deepCopy());
+            mPiecewiseTriggerKineticLaws.push_back(kl);
+        }
+
         //Not 'else', since a piecewise function can have piecewise children.
         for (size_t c = 0; c < node->getNumChildren(); c++) {
             addPiecewiseBranchesFrom(node->getChild(c), kl);

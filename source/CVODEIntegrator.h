@@ -415,8 +415,9 @@ namespace rr {
         std::vector<int> leavesAtRoot;
 
         /**
-         * The index of the branch that each piecewise function of the model took when CVODE was last
-         * (re)initialized, which is when it takes the signs of its roots.
+         * The value of each piecewise trigger of the model (the index of the branch of a piecewise function,
+         * or the value of a floor or ceiling function) when CVODE was last (re)initialized, which is when it
+         * takes the signs of its roots.  The root of a trigger is +1 where the trigger differs from this value.
          */
         std::vector<double> piecewiseBranches;
 

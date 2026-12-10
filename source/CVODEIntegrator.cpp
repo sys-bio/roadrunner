@@ -745,13 +745,13 @@ namespace rr {
             return false;
         };
 
-        // True when CVODE stopped at roots of event triggers, or of the relational leaves of event triggers and
-        // piecewise conditions, and nothing in the model changes there: no event is triggered, no event
+        // True when CVODE stopped at roots of event triggers, of the relational leaves of event triggers and
+        // piecewise conditions, or of the changes of piecewise triggers, and nothing in the model changes there: no event is triggered, no event
         // assignment is due, no trigger that a queued event depends on goes false, and no piecewise function
         // takes another branch.  The model is left at the root.
         auto rootChangesNothing = [&](double t) -> bool {
             const int numEvents = mModel->getNumEvents();
-            const int numRoots = numEvents + mModel->getNumBooleanLeaves();
+            const int numRoots = numEvents + mModel->getNumBooleanLeaves() + mModel->getNumPiecewiseTriggers();
             if (!mCVODE_Memory || numRoots == 0) {
                 return false;
             }
@@ -805,7 +805,7 @@ namespace rr {
             if (!mCVODE_Memory || numEvents == 0 || numLeaves == 0) {
                 return;
             }
-            std::vector<int> rootsFound(numEvents + numLeaves, 0);
+            std::vector<int> rootsFound(numEvents + numLeaves + mModel->getNumPiecewiseTriggers(), 0);
             if (CVodeGetRootInfo(mCVODE_Memory, &rootsFound[0]) != CV_SUCCESS) {
                 return;
             }
@@ -822,7 +822,7 @@ namespace rr {
 
             for (int i = 0; i < numEvents; i++) {
                 if (atRoot[i] != eventStatus[i] && atRoot[i] != after[i]) {
-                    leavesAtRoot.assign(rootsFound.begin() + numEvents, rootsFound.end());
+                    leavesAtRoot.assign(rootsFound.begin() + numEvents, rootsFound.begin() + numEvents + numLeaves);
                     return;
                 }
             }
@@ -1144,8 +1144,9 @@ namespace rr {
 
         savePiecewiseBranches(mModel->getTime());
 
-        if (mModel->getNumEvents() + mModel->getNumBooleanLeaves() > 0) {
-            if ((err = CVodeRootInit(mCVODE_Memory, mModel->getNumEvents() + mModel->getNumBooleanLeaves(),
+        const int numRootFunctions = mModel->getNumEvents() + mModel->getNumBooleanLeaves() + mModel->getNumPiecewiseTriggers();
+        if (numRootFunctions > 0) {
+            if ((err = CVodeRootInit(mCVODE_Memory, numRootFunctions,
                                      cvodeEventAndPiecewiseRootFcn)) != CV_SUCCESS) {
                 handleCVODEError(err);
             }
@@ -1648,6 +1649,19 @@ namespace rr {
 
         if (model->getNumBooleanLeaves() > 0) {
             model->getBooleanLeafRoots(time, y, gout + model->getNumEvents());
+        }
+
+        // A piecewise trigger is +1 while it differs from its value at the last (re)initialization and -1
+        // while it does not, however many times it changed in between.
+        const int numTriggers = model->getNumPiecewiseTriggers();
+        if (numTriggers > 0) {
+            double* changed = gout + model->getNumEvents() + model->getNumBooleanLeaves();
+            model->getPiecewiseTriggerRoots(time, y, changed);
+            for (int i = 0; i < numTriggers; i++) {
+                const bool same = i < static_cast<int>(cvInstance->piecewiseBranches.size()) &&
+                                  changed[i] == cvInstance->piecewiseBranches[i];
+                changed[i] = same ? -1.0 : 1.0;
+            }
         }
 
         return CV_SUCCESS;
