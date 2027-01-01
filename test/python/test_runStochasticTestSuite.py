@@ -25,6 +25,7 @@ sys.path += [
 
 import csv
 import unittest
+from unittest import mock
 import numpy as np
 import roadrunner
 
@@ -177,7 +178,6 @@ class RoadRunnerTests(unittest.TestCase):
                     nsd_wrong += 1
             elif (np.isinf(Y)):
                 nsd_wrong += 1
-        self.assertLessEqual(nsd_wrong, 5)
         return nsd_wrong, Yvec
 
     def readSettingsFile(self, stochdir, tnum):
@@ -359,6 +359,10 @@ class RoadRunnerTests(unittest.TestCase):
             for col, data in chunk_results.items():
                 all_results[col].extend(data)
 
+        # The limits are per variable. Retain the worst count for each
+        # statistic across all variables so runOneTest can retry the entire
+        # simulation without losing failures from earlier variables.
+        wrong_counts = [None] * 4
         for var in self.variables:
             nmean_wrong = None
             nsd_wrong = None
@@ -388,7 +392,10 @@ class RoadRunnerTests(unittest.TestCase):
                 sds[lnvar] = np.std(np.log(all_results[var]), axis=0)
                 nlnsd_wrong, Yvec = self.countWrongSDs(sds[lnvar], expected_results[lnvar + "-sd"], self.sdRange)
                 print("Number ln-standard deviations for", var, "outside expected range:", nlnsd_wrong)
-        return (nmean_wrong, nsd_wrong, nlnmean_wrong, nlnsd_wrong)
+            for i, count in enumerate((nmean_wrong, nsd_wrong, nlnmean_wrong, nlnsd_wrong)):
+                if count is not None:
+                    wrong_counts[i] = count if wrong_counts[i] is None else max(wrong_counts[i], count)
+        return tuple(wrong_counts)
 
     def runOneTest(self, tnum):
         if platform.release()=="5.4.0-1063-azure" and (int(tnum)>50 or int(tnum) < 30):
@@ -416,7 +423,7 @@ class RoadRunnerTests(unittest.TestCase):
                     (nlnmean_wrong and nlnmean_wrong > 3) or \
                     (nlnsd_wrong and nlnsd_wrong > 5):
                 # Re-run it to see if we just got unlucky:
-                (nmean_wrong, nsd_wrong, nlmean_wrong, nlnds_wrong) = self.simulateFile(file, tnum, expected_results)
+                (nmean_wrong, nsd_wrong, nlnmean_wrong, nlnsd_wrong) = self.simulateFile(file, tnum, expected_results)
                 redo = True
             time_tot = time.time() - t1
             self.writeResults(tnum, file, nmean_wrong, nsd_wrong, nlnmean_wrong, nlnsd_wrong, time_tot, redo)
@@ -753,6 +760,121 @@ class RoadRunnerTests(unittest.TestCase):
 
     def test_stoch_00100(self):
         self.runOneTest('00100')
+
+
+class StochasticRetryTests(unittest.TestCase):
+    """Deterministic tests of the DSMTS driver, without random simulations."""
+
+    def setUp(self):
+        self.suite = RoadRunnerTests()
+        self.suite.stochdir = "unused"
+        self.suite.nrepeats = 100
+        self.suite.variables = ["X", "Y"]
+        self.suite.output = ["X-mean", "X-sd", "Y-mean", "Y-sd"]
+        self.suite.testType = "StochasticTimeCourse"
+        self.suite.start = 0
+        self.suite.duration = self.suite.steps = 5
+        self.suite.meanRange = (-3, 3)
+        self.suite.sdRange = (-5, 5)
+        self.expected = {
+            var + suffix: np.full(6, value)
+            for var in self.suite.variables
+            for suffix, value in [("-mean", 1), ("-sd", 0.5)]
+        }
+        for patcher in (
+            mock.patch(__name__ + ".walk", return_value=[]),
+            mock.patch(__name__ + ".platform.release", return_value="test"),
+            mock.patch.dict(os.environ, {"RR_STOCH_TEST_WORKERS": "1"}),
+            mock.patch.object(self.suite, "readSettingsFile"),
+            mock.patch.object(self.suite, "readMFile"),
+            mock.patch.object(self.suite, "readExpectedResults", return_value=self.expected),
+            mock.patch.object(self.suite, "getFirstAndLastFilesFrom", return_value=["model.xml"]),
+            mock.patch.object(self.suite, "writeResults"),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def simulation_results(self, bad_first_variable):
+        # Exactly the expected mean and SD over 100 repeats for the good variable.
+        good = [np.full(6, 0.5), np.full(6, 1.5)] * 50
+        bad = [np.full(6, 1.0)] * 100
+        return {
+            "time": [np.arange(6)] * 100,
+            "X": bad if bad_first_variable else good,
+            "Y": good,
+        }
+
+    def test_rerun_after_bad_standard_deviations(self):
+        # A bad first variable must still trigger a retry when the last is good.
+        with mock.patch(__name__ + "._run_stoch_repeats",
+                        side_effect=[self.simulation_results(True),
+                                     self.simulation_results(False)]) as simulate:
+            self.suite.runOneTest("00004")
+        self.assertEqual(simulate.call_count, 2)
+        args = self.suite.writeResults.call_args.args
+        self.assertEqual(args[2:6], (0, 0, None, None))
+        self.assertTrue(args[-1])
+
+    def test_second_bad_draw_still_fails(self):
+        # Removing the early SD assertion must not suppress real failures.
+        with mock.patch(__name__ + "._run_stoch_repeats",
+                        side_effect=[self.simulation_results(True),
+                                     self.simulation_results(True)]) as simulate:
+            with self.assertRaises(AssertionError):
+                self.suite.runOneTest("00004")
+        self.assertEqual(simulate.call_count, 2)
+        self.assertEqual(self.suite.writeResults.call_args.args[2:6],
+                         (0, 6, None, None))
+
+    def test_rerun_uses_new_log_counts(self):
+        for first, second, passes in [
+            ((None, None, 4, 0), (None, None, 0, 0), True),
+            ((None, None, 0, 6), (None, None, 0, 0), True),
+            ((4, 0, 0, 0), (0, 0, 4, 0), False),
+            ((4, 0, 0, 0), (0, 0, 0, 6), False),
+        ]:
+            with self.subTest(first=first, second=second):
+                with mock.patch.object(self.suite, "simulateFile",
+                                       side_effect=[first, second]) as simulate:
+                    if passes:
+                        self.suite.runOneTest("00004")
+                    else:
+                        with self.assertRaises(AssertionError):
+                            self.suite.runOneTest("00004")
+                self.assertEqual(simulate.call_count, 2)
+                args = self.suite.writeResults.call_args.args
+                self.assertEqual(args[2:6], second)
+                self.assertTrue(args[-1])
+
+    def test_counts_use_maximum_for_each_statistic(self):
+        self.expected["X-mean"] = np.full(6, 2.0)
+        good_log_values = np.log([0.5, 1.5])
+        for var, mean, sd in [
+            ("X", 1.0, 0.5),
+            ("Y", np.mean(good_log_values), np.std(good_log_values)),
+        ]:
+            self.expected["ln(" + var + ")-mean"] = np.full(6, mean)
+            self.expected["ln(" + var + ")-sd"] = np.full(6, sd)
+        self.suite.output = list(self.expected)
+        with mock.patch(__name__ + "._run_stoch_repeats",
+                        return_value=self.simulation_results(True)):
+            counts = self.suite.simulateFile("model.xml", "00004", self.expected)
+        self.assertEqual(counts, (6, 6, 6, 6))
+
+    def test_counts_preserve_outputs_across_variables(self):
+        self.suite.output = ["X-sd", "Y-mean"]
+        with mock.patch(__name__ + "._run_stoch_repeats",
+                        return_value=self.simulation_results(False)):
+            counts = self.suite.simulateFile("model.xml", "00004", self.expected)
+        self.assertEqual(counts, (0, 0, None, None))
+
+    def test_no_retry_for_good_draw(self):
+        with mock.patch(__name__ + "._run_stoch_repeats",
+                        return_value=self.simulation_results(False)) as simulate:
+            self.suite.runOneTest("00004")
+        self.assertEqual(simulate.call_count, 1)
+        self.assertFalse(self.suite.writeResults.call_args.args[-1])
+
 
 
 if __name__ == "__main__":
